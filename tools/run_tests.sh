@@ -17,7 +17,8 @@ set -uo pipefail
 DROIDLET_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 WORKSPACE=$(cd "$DROIDLET_ROOT/.." && pwd)
 APK_DIR=${DROIDLET_TEST_APKS:-"$WORKSPACE/droidlet_test_apks"}
-RUN_APK="$WORKSPACE/run_apk.sh"
+INSTALL_DIR=${DROIDLET_INSTALL_DIR:-"$WORKSPACE/inst"}
+RUN_APK="$INSTALL_DIR/bin/run_apk.sh"
 BUILD_DIR=${DROIDLET_BUILD_DIR:-"$WORKSPACE/builddir"}
 
 SKIP_BUILD=0
@@ -34,6 +35,11 @@ for arg in "$@"; do
       ;;
   esac
 done
+
+if [ ! -x "$RUN_APK" ]; then
+  echo "error: $RUN_APK not found; run 'ninja -C builddir install' first" >&2
+  exit 1
+fi
 
 export DROIDLET_TEST_APKS="$APK_DIR"
 export DROIDLET_PRESENT=null
@@ -132,8 +138,10 @@ run_bounded() {
   local name=$1
   shift
   local log="$TMP/$name.log"
+  local apk_args=()
+  [ -n "${DROIDLET_APK:-}" ] && apk_args=("$DROIDLET_APK")
   echo "== $name"
-  if timeout -k 5 45 "$RUN_APK" "$@" >"$log" 2>&1; then
+  if timeout -k 5 45 "$RUN_APK" "$@" "${apk_args[@]}" >"$log" 2>&1; then
     echo "   ok"
   else
     local status=$?
@@ -445,7 +453,7 @@ fi
 # Android's standard liblog filter syntax, with tags and priorities.
 if ! DROIDLET_LOG_TAGS="HostComposer:V *:S" \
     DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 >"$TMP/filter.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/filter.log" 2>&1; then
   fail "liblog tag filter run"
 else
   if ! grep -q "HostComposer:" "$TMP/filter.log"; then
@@ -461,7 +469,7 @@ fi
 # The same expression through the standard ANDROID_LOG_TAGS variable.
 if ANDROID_LOG_TAGS="DroidletLauncher:V *:S" \
     DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 >"$TMP/filter-android.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/filter-android.log" 2>&1; then
   if ! grep -q "DroidletLauncher:" "$TMP/filter-android.log"; then
     fail "DroidletLauncher logs missing under ANDROID_LOG_TAGS"
   fi
@@ -478,7 +486,7 @@ fi
 # exceeded.
 if DROIDLET_FAIL_ON_FD_LEAK=1 DROIDLET_FD_LEAK_ALLOWANCE=64 \
     DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 >"$TMP/fd.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/fd.log" 2>&1; then
   if ! grep -q "exit: open fds=" "$TMP/fd.log"; then
     fail "fd accounting log missing"
   fi
@@ -567,7 +575,7 @@ if [ -f "$NATIVE_ACTIVITY_APK" ]; then
   echo "== native activity metadata"
   native_log="$TMP/native-activity.log"
   DROIDLET_APK="$NATIVE_ACTIVITY_APK" DROIDLET_EXIT_AFTER_RESUME=1 \
-    timeout -k 5 45 "$RUN_APK" --no-screenshot >"$native_log" 2>&1 || true
+    timeout -k 5 45 "$RUN_APK" --no-screenshot "$DROIDLET_APK" >"$native_log" 2>&1 || true
   if ! grep -q "lib_name=game" "$native_log"; then
     fail "NativeActivity did not read android.app.lib_name"
   elif ! grep -q "lib/x86_64/libgame.so" "$native_log"; then

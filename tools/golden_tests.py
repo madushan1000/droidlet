@@ -18,7 +18,9 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKSPACE = os.path.dirname(ROOT)
-RUN_APK = os.path.join(WORKSPACE, "run_apk.sh")
+INSTALL_DIR = os.environ.get(
+    "DROIDLET_INSTALL_DIR", os.path.join(WORKSPACE, "inst"))
+RUN_APK = os.path.join(INSTALL_DIR, "bin", "run_apk.sh")
 APK_DIR = os.environ.get(
     "DROIDLET_TEST_APKS", os.path.join(WORKSPACE, "droidlet_test_apks"))
 GOLDEN_DIR = os.path.join(ROOT, "golden")
@@ -58,13 +60,13 @@ def run_fixture(case, screenshot):
             "DROIDLET_PRESENT": "null",
             "DROIDLET_EXIT_AFTER_RESUME": "1",
             "DROIDLET_SCREENSHOT_DELAY_MS": str(case.get("delay", 1000)),
-            "DROIDLET_APK": os.path.join(APK_DIR, case["apk"]),
             "DROIDLET_LOG_TAGS": "droidlet:W *:S",
         }
     )
     if case.get("input"):
         env["DROIDLET_INPUT_EVENTS"] = case["input"]
-    cmd = [RUN_APK, "--screenshot", screenshot]
+    apk = os.path.join(APK_DIR, case["apk"])
+    cmd = [RUN_APK, "--screenshot", screenshot, apk]
     process = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True,
                                start_new_session=True)
@@ -129,6 +131,9 @@ def main():
         for case in CASES:
             print(case["name"])
         return 0
+
+    if not os.access(RUN_APK, os.X_OK):
+        sys.exit(f"error: {RUN_APK} not found; run 'ninja -C builddir install' first")
 
     os.makedirs(GOLDEN_DIR, exist_ok=True)
     selected = [case for case in CASES
