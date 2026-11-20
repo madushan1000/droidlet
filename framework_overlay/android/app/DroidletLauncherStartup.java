@@ -591,13 +591,24 @@ final class DroidletLauncherStartup {
         setField(thread, "mCoreSettings", coreSettings());
         installApplicationSharedMemory();
 
-        Object data = makeAppBindData(thread);
-        postBindApplication(thread, data);
         if (sServiceComponent != null) {
+            Object data = makeAppBindData(thread);
+            postBindApplication(thread, data);
             postServiceHostStart(thread);
             log("queued BIND_APPLICATION and service-host start");
             return;
         }
+        if (sServicePrewarm) {
+            // Do not create the Application yet: the service process name is
+            // only known when the parent assigns a component.  Binding early
+            // would run the app's main-process startup (GeckoRuntime, ...) in
+            // a child and make it shut down when the service is created.
+            postServicePrewarmStart(thread);
+            log("queued service-host prewarm wait");
+            return;
+        }
+        Object data = makeAppBindData(thread);
+        postBindApplication(thread, data);
         ActivityRecord initial = createInitialRecord();
         initial.launched = true;
         scheduleLaunch(initial);

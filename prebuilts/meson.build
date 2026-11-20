@@ -24,12 +24,28 @@ framework_resources = custom_target(
   ],
 )
 
+# android.content.type.DefaultMimeMapFactory loads /res/*.mime.types from the
+# boot classpath (the real framework.jar bundles mimemap-res.jar).  The generic
+# framework jar strips all res/ entries, so keep only the MIME tables and merge
+# them back into framework-hostdex.jar.  Without them the first MimeTypeMap
+# lookup throws and Gecko's JNI wrapper aborts with MOZ_CRASH("JNI exception").
+framework_mimemap = custom_target(
+  'mimemap-resources.jar',
+  build_by_default: true,
+  input: [prebuilt_android_all_jar],
+  output: 'mimemap-resources.jar',
+  command: [
+    'sh',
+    '-c', 'out=$(realpath -m @OUTPUT@) && mkdir -p @OUTDIR@/mimemap && unzip -q -o @INPUT@ "res/*.mime.types" -d @OUTDIR@/mimemap && cd @OUTDIR@/mimemap && zip -q -r "$out" res',
+  ],
+)
+
 framework_hostdex = custom_target(
   'framework-hostdex.jar',
   build_by_default: true,
-  input: [framework_dex_only, framework_resources],
+  input: [framework_dex_only, framework_resources, framework_mimemap],
   output: 'framework-hostdex.jar',
-  command: [zipmerge, '@OUTPUT@', '@INPUT0@', '@INPUT1@'],
+  command: [zipmerge, '@OUTPUT@', '@INPUT0@', '@INPUT1@', '@INPUT2@'],
   install: true,
   install_dir: 'framework',
 )

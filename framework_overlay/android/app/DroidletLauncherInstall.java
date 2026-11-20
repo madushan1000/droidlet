@@ -227,13 +227,29 @@ final class DroidletLauncherInstall {
                     "APK manifest does not declare a package: " + sourceApk);
         }
         if (sRequestedComponent == null && sServiceComponent == null
-                && info.mainActivity == null) {
+                && !sServicePrewarm && info.mainActivity == null) {
             throw new IllegalArgumentException(
                     "APK manifest has no MAIN/LAUNCHER activity: " + sourceApk);
         }
         sParsedPackage = parsed;
 
         resolveComponent(info);
+        sHasProcessServices = false;
+        try {
+            List<?> services = (List<?>) getFieldValue(sParsedPackage, "services");
+            for (Object service : services) {
+                Object serviceInfo = getFieldValue(service, "info");
+                String processName = (String) getFieldValue(serviceInfo, "processName");
+                int flags = (Integer) getFieldValue(serviceInfo, "flags");
+                if ((processName != null && !processName.isEmpty()
+                        && !processName.equals(sPackageName))
+                        || (flags & 0x2) != 0) { // FLAG_ISOLATED_PROCESS
+                    sHasProcessServices = true;
+                    break;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         if (sServiceComponent != null) {
             Object service = findParsedServiceComponent(sParsedPackage, sClassName);
             if (service == null) {
@@ -280,7 +296,7 @@ final class DroidletLauncherInstall {
         }
         sApkPath = installedApk.getAbsolutePath();
         File nativeLibDir = new File(installDir, "lib/x86_64");
-        if (sServiceComponent != null && nativeLibDir.isDirectory()) {
+        if ((sServiceComponent != null || sServicePrewarm) && nativeLibDir.isDirectory()) {
             // The parent already installed and extracted this app.  Do not
             // delete or re-extract libraries while the parent may have them
             // mapped; the child only needs the same paths.
@@ -295,6 +311,8 @@ final class DroidletLauncherInstall {
 
         if (sParsedPackage != null) {
             sParsedApplicationInfo = getFieldValue(sParsedPackage, "applicationInfo");
+            Object zygotePreload = getFieldValue(sParsedApplicationInfo, "zygotePreloadName");
+            sAppZygote = zygotePreload != null && !zygotePreload.toString().isEmpty();
             sParsedActivityInfo = findParsedActivity(sParsedPackage, sClassName);
             if (sParsedActivityInfo == null) {
                 sParsedActivityInfo = findLauncherActivity(sParsedPackage);
@@ -348,6 +366,14 @@ final class DroidletLauncherInstall {
             }
             sPackageName = pkg;
             sClassName = resolveClassName(pkg, cls);
+            return;
+        }
+        if (sServicePrewarm) {
+            // Install and initialise the app now; the service component is
+            // assigned by the parent after this process is ready.
+            sPackageName = info.packageName;
+            sClassName = null;
+            sProcessName = sPackageName;
             return;
         }
         if (sRequestedComponent != null) {

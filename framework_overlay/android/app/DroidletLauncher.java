@@ -157,9 +157,13 @@ public final class DroidletLauncher {
     // Service-host mode (child side): run one manifest service in this
     // process and publish its onBind() binder over binder RPC.
     static String sServiceComponent;
+    static boolean sServicePrewarm;
     static int sServiceRpcFd = -1;
+    static int sServiceControlFd = -1;
     static Object sServiceInfo;
     static String sProcessName;
+    static boolean sAppZygote;
+    static boolean sHasProcessServices;
 
     private DroidletLauncher() {}
 
@@ -177,8 +181,14 @@ public final class DroidletLauncher {
             prepareApplication();
             sStartupFds = countOpenFds();
             installServices();
+            if (sAppZygote && sHasProcessServices
+                    && sServiceComponent == null && !sServicePrewarm) {
+                prewarmServiceHosts();
+            }
             if (sServiceComponent != null) {
                 launchServiceHostThread();
+            } else if (sServicePrewarm) {
+                launchServicePrewarmThread();
             } else {
                 launchActivityThread();
             }
@@ -228,8 +238,12 @@ public final class DroidletLauncher {
                 data = args[++i];
             } else if ("--service".equals(arg) && i + 1 < args.length) {
                 sServiceComponent = args[++i];
+            } else if ("--service-prewarm".equals(arg)) {
+                sServicePrewarm = true;
             } else if ("--rpc-fd".equals(arg) && i + 1 < args.length) {
                 sServiceRpcFd = Integer.parseInt(args[++i]);
+            } else if ("--control-fd".equals(arg) && i + 1 < args.length) {
+                sServiceControlFd = Integer.parseInt(args[++i]);
             } else if ("--display-id".equals(arg) && i + 1 < args.length) {
                 sDisplayId = Integer.parseInt(args[++i]);
             } else if ("--screenshot".equals(arg) && i + 1 < args.length) {
@@ -538,6 +552,29 @@ public final class DroidletLauncher {
 
     static native Object nativeStartServiceHost(String apk, String dataDir,
             String component);
+
+    static native boolean nativePrewarmServiceHost(String apk, String dataDir);
+
+    static void prewarmServiceHosts() {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                // Two hosts cover the first content process and the GPU
+                // process, which Gecko starts almost simultaneously.
+                for (int i = 0; i < 2; i++) {
+                    try {
+                        if (!nativePrewarmServiceHost(sApkPath, sDataDir)) {
+                            log("service prewarm: child " + i + " failed");
+                        }
+                    } catch (Throwable t) {
+                        log("service prewarm: child " + i + " failed: " + t);
+                    }
+                }
+            }
+        }, "service-prewarm");
+        thread.setDaemon(true);
+        thread.start();
+    }
 
     static native void nativeStopServiceHost(Object binder);
 

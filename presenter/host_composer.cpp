@@ -198,6 +198,21 @@ public:
         mFpsEnabled = std::getenv("DROIDLET_FPS") != nullptr;
         mTraceFrames = std::getenv("DROIDLET_TRACE_FRAMES") != nullptr;
         mDumpLayers = std::getenv("DROIDLET_DUMP_LAYERS") != nullptr;
+        // Cache the resize test settings before the worker starts.  Reading
+        // the environment from the worker while another thread calls setenv()
+        // is a glibc data race and can crash inside getenv().
+        if (const char* resize = std::getenv("DROIDLET_RESIZE_TO");
+            resize != nullptr && resize[0] != '\0') {
+            mTestResizeTarget = resize;
+        }
+        if (const char* delay = std::getenv("DROIDLET_RESIZE_AFTER_MS");
+            delay != nullptr && delay[0] != '\0') {
+            char* end = nullptr;
+            const long parsed = std::strtol(delay, &end, 10);
+            if (end != delay && *end == '\0' && parsed >= 0) {
+                mTestResizeDelayMs = parsed;
+            }
+        }
         mFpsStart = std::chrono::steady_clock::now();
         mPerfOverlay.init(mPresenter->name(), mWidth, mHeight);
         mPresenterEffect = mPresenter->supportsEffect();
@@ -475,8 +490,7 @@ private:
      * (weston has no server-side decorations).
      */
     void maybeTestResize() {
-        const char* target = std::getenv("DROIDLET_RESIZE_TO");
-        if (target == nullptr || target[0] == '\0') {
+        if (mTestResizeTarget.empty()) {
             return;
         }
         static bool done = false;
@@ -484,15 +498,7 @@ private:
         if (done) {
             return;
         }
-        const char* delayValue = std::getenv("DROIDLET_RESIZE_AFTER_MS");
-        long delayMs = 2000;
-        if (delayValue != nullptr && delayValue[0] != '\0') {
-            char* end = nullptr;
-            const long parsed = std::strtol(delayValue, &end, 10);
-            if (end != delayValue && *end == '\0' && parsed >= 0) {
-                delayMs = parsed;
-            }
-        }
+        const long delayMs = mTestResizeDelayMs;
         const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::steady_clock::now() - start).count();
         if (elapsed < delayMs) {
@@ -502,7 +508,7 @@ private:
         int width = 0;
         int height = 0;
         char extra = 0;
-        if (sscanf(target, "%dx%d%c", &width, &height, &extra) == 2 &&
+        if (sscanf(mTestResizeTarget.c_str(), "%dx%d%c", &width, &height, &extra) == 2 &&
             width > 0 && height > 0) {
             ALOGI("resize test: %dx%d", width, height);
             hostResizeDisplay(width, height);
@@ -1568,6 +1574,10 @@ private:
     int mWidth;
     int mHeight;
 
+    // Cached in init(), before the worker thread starts reading them.
+    std::string mTestResizeTarget;
+    long mTestResizeDelayMs = 2000;
+
     static constexpr int kOverlayWidth = 720;
     static constexpr int kOverlayHeight = 240;
 
@@ -1798,8 +1808,14 @@ bool startHostComposer(int width, int height, const char* backend) {
         return false;
     }
 
+    // The Java launcher reads this after startHostComposer() returns.  Set it
+    // before init() starts the composer worker so no thread reads the
+    // environment while setenv() is mutating it.
+    setenv("DROIDLET_COMPOSER", "1", 1);
+
     auto composer = std::make_unique<HostComposer>(width, height);
     if (!composer->init(backend)) {
+        unsetenv("DROIDLET_COMPOSER");
         ALOGW("no display backend available; leaving the composer disabled");
         return false;
     }
@@ -1813,6 +1829,7 @@ bool startHostComposer(int width, int height, const char* backend) {
             sm->addService(String16("SurfaceFlingerAIDL"), IInterface::asBinder(aidl));
     if (legacyStatus != NO_ERROR || aidlStatus != NO_ERROR) {
         ALOGE("unable to register composer services (%d/%d)", legacyStatus, aidlStatus);
+        unsetenv("DROIDLET_COMPOSER");
         composer->shutdown();
         return false;
     }
@@ -1823,9 +1840,8 @@ bool startHostComposer(int width, int height, const char* backend) {
     waylandHostSetLayerInfoCallback(&hostComposerLayerInfo);
     waylandHostSetLayerSharedCallback(&hostComposerSetLayerShared);
 
-    // Tell the Java launcher that real surfaces are being presented, so it
-    // does not also open a host window for the Stage 1 heap bitmap.
-    setenv("DROIDLET_COMPOSER", "1", 1);
+    // DROIDLET_COMPOSER is set before init(): the Java launcher reads it after
+    // this function returns and the worker may already be running.
 
     ALOGI("registered SurfaceFlinger and SurfaceFlingerAIDL");
     return true;

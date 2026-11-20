@@ -15,8 +15,12 @@ import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
+import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 
+import java.io.BufferedReader;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -26,6 +30,7 @@ import java.util.Map;
 
 import static android.app.DroidletLauncher.*;
 import static android.app.DroidletLauncherBroadcasts.*;
+import static android.app.DroidletLauncherInstall.*;
 import static android.app.DroidletLauncherStartup.*;
 
 final class DroidletLauncherServices {
@@ -77,6 +82,133 @@ final class DroidletLauncherServices {
                 .invoke(handler, start);
     }
 
+    static void launchServicePrewarmThread() throws Exception {
+        if (sServiceRpcFd < 0 || sServiceControlFd < 0) {
+            throw new IllegalArgumentException(
+                    "service prewarm requires --rpc-fd and --control-fd");
+        }
+        log("starting prewarmed service host for " + sPackageName
+                + " (control fd " + sServiceControlFd + ")");
+        launchActivityThread();
+    }
+
+    static void postServicePrewarmStart(Object thread) throws Exception {
+        Object handler = Class.forName("android.app.ActivityThread")
+                .getMethod("getHandler").invoke(thread);
+        Runnable wait = new Runnable() {
+            @Override
+            public void run() {
+                Thread reader = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            final String component = readServiceComponent();
+                            if (component == null || component.isEmpty()) {
+                                throw new IllegalStateException(
+                                        "parent closed the prewarm control channel");
+                            }
+                            postToActivityThread(new Runnable() {
+                                @Override
+                                public void run() {
+                                    try {
+                                        startServiceHost(component);
+                                    } catch (Throwable t) {
+                                        log("service host: failed to assign " + component + ": " + t);
+                                        t.printStackTrace(System.err);
+                                        System.exit(1);
+                                    }
+                                }
+                            });
+                        } catch (Throwable t) {
+                            log("service host: prewarm wait failed: " + t);
+                            t.printStackTrace(System.err);
+                            System.exit(1);
+                        }
+                    }
+                }, "service-prewarm-wait");
+                reader.setDaemon(true);
+                reader.start();
+            }
+        };
+        Class.forName("android.os.Handler")
+                .getMethod("post", Runnable.class)
+                .invoke(handler, wait);
+    }
+
+    static String readServiceComponent() throws Exception {
+        ParcelFileDescriptor pfd = ParcelFileDescriptor.adoptFd(sServiceControlFd);
+        try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream(pfd.getFileDescriptor())))) {
+            return reader.readLine();
+        } finally {
+            pfd.close();
+        }
+    }
+
+    static void startServiceHost(String component) throws Exception {
+        if (component == null || component.isEmpty()) {
+            throw new IllegalArgumentException("empty service component");
+        }
+        String pkg = sPackageName;
+        String cls = component;
+        int slash = cls.indexOf('/');
+        if (slash >= 0) {
+            pkg = cls.substring(0, slash);
+            cls = cls.substring(slash + 1);
+        }
+        sPackageName = pkg;
+        sClassName = resolveClassName(pkg, cls);
+        sServiceComponent = pkg + "/" + sClassName;
+        Object service = findParsedServiceComponent(sParsedPackage, sClassName);
+        if (service == null) {
+            throw new IllegalArgumentException(
+                    "service not found in manifest: " + sPackageName + "/" + sClassName);
+        }
+        sServiceInfo = generateComponentInfo("Service", service, 0);
+        if (sServiceInfo == null) {
+            throw new IllegalArgumentException(
+                    "unable to generate ServiceInfo for " + sClassName);
+        }
+        String processName = (String) getFieldValue(sServiceInfo, "processName");
+        sProcessName = processName == null || processName.isEmpty()
+                ? sPackageName : processName;
+        setField(sServiceInfo, "applicationInfo", sAppInfo);
+        setField(sAppInfo, "processName", sProcessName);
+        // ActivityThread/Application may already be attached with the
+        // application process name.  Keep the per-process name visible to
+        // code such as Gecko's ServiceChildProcess.
+        try {
+            Object thread = Class.forName("android.app.ActivityThread")
+                    .getMethod("currentActivityThread").invoke(null);
+            Object bound = getFieldValue(thread, "mBoundApplication");
+            if (bound != null) {
+                setField(bound, "processName", sProcessName);
+            }
+        } catch (Throwable ignored) {
+        }
+        log("service host: assigned " + sServiceComponent + " process=" + sProcessName);
+        bindPrewarmedApplication();
+    }
+
+    static void bindPrewarmedApplication() throws Exception {
+        Object thread = Class.forName("android.app.ActivityThread")
+                .getMethod("currentActivityThread").invoke(null);
+        Object data = makeAppBindData(thread);
+        postBindApplication(thread, data);
+        postToActivityThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    startServiceHost();
+                } catch (Throwable t) {
+                    log("service host: failed to start assigned service: " + t);
+                    t.printStackTrace(System.err);
+                    System.exit(1);
+                }
+            }
+        });
+    }
+
     static void startServiceHost() throws Exception {
         Object info = sServiceInfo;
         if (info == null) {
@@ -86,6 +218,12 @@ final class DroidletLauncherServices {
 
         ServiceRecord record = getOrCreateServiceRecord(info);
         sServiceHostRecord = record;
+        synchronized (sServiceLock) {
+            // Keep the host alive until the parent explicitly stops it.  The
+            // bound connection lives in the parent process, not in this
+            // process's local ServiceRecord.
+            record.hostBound = true;
+        }
         if (!createServiceRecord(record)) {
             throw new IllegalStateException("unable to create service " + record.className);
         }
@@ -165,6 +303,9 @@ final class DroidletLauncherServices {
         }
         ConnectionRecord binding = null;
         synchronized (sServiceLock) {
+            // The parent has asked us to go away, so stopSelf()/stopService()
+            // may now actually end the service and the process.
+            record.hostBound = false;
             if (!record.bindings.isEmpty()) {
                 binding = record.bindings.get(0);
             }
@@ -221,6 +362,12 @@ final class DroidletLauncherServices {
         int lastFlags;
         boolean foreground;
         boolean remote;
+        // Child service-host side: the parent holds the RPC root, so this
+        // process has a live external binding even though the local
+        // ServiceRecord only sees the internal bootstrap binding.  A
+        // stopSelf() from onBind() must not tear the host down while it is
+        // set; the parent clears it through the host stop transaction.
+        boolean hostBound;
         boolean cancelled;
         Object binder;
         final ArrayList<ConnectionRecord> bindings = new ArrayList<>();
@@ -436,8 +583,24 @@ final class DroidletLauncherServices {
     }
 
     static boolean stopServiceRecord(ServiceRecord record) {
+        final boolean wasStarted;
+        synchronized (sServiceLock) {
+            wasStarted = record.started;
+        }
         record.started = false;
         record.foreground = false;
+        synchronized (sServiceLock) {
+            if (record.hostBound && !wasStarted) {
+                // The parent still holds this host's RPC root.  Gecko's
+                // child services call stopSelf() from onBind(), which only
+                // ends their started state; the bound client keeps the
+                // process alive until it unbinds.  A service that was
+                // actually started (startService) must still honor
+                // stopSelf().
+                log("service: stop deferred (host bound) " + record.className);
+                return true;
+            }
+        }
         if (record.remote) {
             Object binder;
             boolean stopHost;

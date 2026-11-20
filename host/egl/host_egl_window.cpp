@@ -161,10 +161,13 @@ bool ensureLocked() {
     const char* platform = std::getenv("DROIDLET_EGL_PLATFORM");
     const bool forceWayland = platform != nullptr && std::strcmp(platform, "wayland") == 0;
     const bool forceX11 = platform != nullptr && std::strcmp(platform, "x11") == 0;
-    const bool tryWaylandFirst = forceWayland || (!forceX11 && displayName == nullptr);
+    // Wayland is the primary presentation path.  Prefer it whenever a Wayland
+    // display is available, even if Xwayland also exports DISPLAY; set
+    // DROIDLET_EGL_PLATFORM=x11 to override.
+    const bool tryWaylandFirst =
+            forceWayland || (!forceX11 && (waylandName != nullptr || displayName == nullptr));
 
-    // Prefer X11 when available: its EGL pbuffer path uses the host GPU more
-    // reliably than Mesa's Wayland WSI in headless/nested compositors.
+    // X11 remains a fallback for hosts without Wayland.
     if (getPlatformDisplay != nullptr && displayName != nullptr && !tryWaylandFirst) {
         gState.eglDisplay = getPlatformDisplay(EGL_PLATFORM_X11_KHR, EGL_DEFAULT_DISPLAY, nullptr);
     }
@@ -189,6 +192,14 @@ bool ensureLocked() {
                 gState.waylandEgl = gState.eglDisplay != EGL_NO_DISPLAY;
             }
         }
+    }
+
+    // Fall back to X11 when Wayland EGL is unavailable but Xwayland is
+    // present, unless Wayland was explicitly requested.
+    if (gState.eglDisplay == EGL_NO_DISPLAY && displayName != nullptr && !forceWayland &&
+            getPlatformDisplay != nullptr) {
+        gState.eglDisplay = getPlatformDisplay(EGL_PLATFORM_X11_KHR, EGL_DEFAULT_DISPLAY, nullptr);
+        gState.waylandEgl = false;
     }
 
     if (gState.eglDisplay == EGL_NO_DISPLAY) {

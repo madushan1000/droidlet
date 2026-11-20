@@ -338,9 +338,11 @@ int main(int argc, char* const argv[]) {
     std::vector<std::string> launcher_args;
 
     bool service_host = false;
+    bool service_prewarm = false;
     std::string service_apk;
     std::string service_component;
     int service_rpc_fd = -1;
+    int service_control_fd = -1;
 
     android::AppRuntime runtime(argv[0], compute_arg_block_size(argc, argv));
 
@@ -379,6 +381,32 @@ int main(int argc, char* const argv[]) {
             service_apk = argv[++i];
             service_component = argv[++i];
             service_host = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--service-prewarm") == 0) {
+            if (++i >= argc) {
+                fprintf(stderr, "Error: --service-prewarm requires an APK.\n");
+                android::usage(argv[0]);
+                return 2;
+            }
+            service_apk = argv[i];
+            service_prewarm = true;
+            service_host = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--control-fd") == 0) {
+            if (++i >= argc) {
+                fprintf(stderr, "Error: --control-fd requires a file descriptor.\n");
+                android::usage(argv[0]);
+                return 2;
+            }
+            char* end = nullptr;
+            long parsed = std::strtol(argv[i], &end, 10);
+            if (end == argv[i] || *end != '\0' || parsed < 0 || parsed > 4096) {
+                fprintf(stderr, "Error: invalid --control-fd '%s'.\n", argv[i]);
+                return 2;
+            }
+            service_control_fd = static_cast<int>(parsed);
             continue;
         }
         if (strcmp(argv[i], "--rpc-fd") == 0) {
@@ -548,17 +576,36 @@ int main(int argc, char* const argv[]) {
 
     std::string apk;
     if (service_host) {
-        if (service_apk.empty() || service_component.empty()) {
-            fprintf(stderr, "Error: --service-host requires an APK and a component.\n");
+        if (service_apk.empty()) {
+            fprintf(stderr, "Error: --service-host requires an APK.\n");
             android::usage(argv[0]);
             return 2;
         }
         apk = service_apk;
-        launcher_args.emplace_back("--service");
-        launcher_args.emplace_back(service_component);
-        if (service_rpc_fd >= 0) {
+        if (service_prewarm) {
+            if (service_rpc_fd < 0 || service_control_fd < 0) {
+                fprintf(stderr,
+                        "Error: --service-prewarm requires --rpc-fd and --control-fd.\n");
+                android::usage(argv[0]);
+                return 2;
+            }
+            launcher_args.emplace_back("--service-prewarm");
             launcher_args.emplace_back("--rpc-fd");
             launcher_args.emplace_back(std::to_string(service_rpc_fd));
+            launcher_args.emplace_back("--control-fd");
+            launcher_args.emplace_back(std::to_string(service_control_fd));
+        } else {
+            if (service_component.empty()) {
+                fprintf(stderr, "Error: --service-host requires a component.\n");
+                android::usage(argv[0]);
+                return 2;
+            }
+            launcher_args.emplace_back("--service");
+            launcher_args.emplace_back(service_component);
+            if (service_rpc_fd >= 0) {
+                launcher_args.emplace_back("--rpc-fd");
+                launcher_args.emplace_back(std::to_string(service_rpc_fd));
+            }
         }
     } else {
         if (i >= argc) {
@@ -675,8 +722,9 @@ int main(int argc, char* const argv[]) {
                 }
             }
         }).detach();
-        ALOGI("service host: rpc fd=%d component=%s", service_rpc_fd,
-              service_component.c_str());
+        ALOGI("service host: rpc fd=%d component=%s prewarm=%d control=%d",
+              service_rpc_fd, service_component.c_str(), service_prewarm ? 1 : 0,
+              service_control_fd);
     }
 
     runtime.start("com.android.internal.os.RuntimeInit", runtime_args, false);

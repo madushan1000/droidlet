@@ -9,6 +9,11 @@ executable(
   'droidlet',
   [
     'main.cpp',
+    # The bionic linker's GDB support expects the main executable to point
+    # _r_debug_ptr at the host loader's struct r_debug (or DT_DEBUG).  Without
+    # this constructor the first bionic dlopen() segfaults in
+    # apkenv_notify_gdb_of_load().
+    'bionic_compat.c',
   ],
   include_directories: [
     system_core_includes,

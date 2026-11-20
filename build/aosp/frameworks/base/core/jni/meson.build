@@ -204,6 +204,7 @@ libandroid_runtime = shared_library(
     '-DPROP_NAME_MAX=32',
     '-D__CPU_BITTYPE=unsigned long int',
     '-DGL_GLEXT_PROTOTYPES',
+    '-DDROIDLET_HOST=1',
     #'-D__ANDROID__'
   ],
   dependencies: [

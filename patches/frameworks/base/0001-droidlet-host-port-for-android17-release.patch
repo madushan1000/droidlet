@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From c66c2a0fe738324babc28ae9a3dcefcf640f188e Mon Sep 17 00:00:00 2001
 From: OpenCode Bot <opencode@example.com>
 Date: Mon, 16 Nov 2026 16:00:50 +0000
 Subject: [PATCH] droidlet: host port for android17-release
@@ -30,6 +30,7 @@ Subject: [PATCH] droidlet: host port for android17-release
  .../jni/android_os_storage_StorageManager.cpp |    1 +
  core/jni/android_util_Binder.cpp              |    9 +-
  core/jni/android_util_Process.cpp             |   11 +
+ core/jni/android_view_Surface.cpp             |   12 +-
  ...droid_internal_content_FileSystemUtils.cpp |    2 +
  ...d_internal_content_NativeLibraryHelper.cpp |    2 +
  core/jni/com_android_internal_os_Zygote.cpp   | 1171 +++++++++--------
@@ -71,8 +72,8 @@ Subject: [PATCH] droidlet: host port for android17-release
  .../skia/VkInteropFunctorDrawable.cpp         |    6 +-
  .../platform/android/thread/CommonPoolBase.h  |    2 +-
  libs/hwui/renderthread/CacheManager.cpp       |    6 +-
- libs/hwui/renderthread/EglManager.cpp         |  570 +++++++-
- libs/hwui/renderthread/EglManager.h           |   50 +-
+ libs/hwui/renderthread/EglManager.cpp         |  634 ++++++++-
+ libs/hwui/renderthread/EglManager.h           |   54 +-
  libs/hwui/renderthread/ReliableSurface.h      |    8 +-
  libs/hwui/renderthread/RenderProxy.cpp        |   24 +-
  libs/hwui/renderthread/RenderThread.cpp       |    3 +-
@@ -82,7 +83,7 @@ Subject: [PATCH] droidlet: host port for android17-release
  libs/hwui/utils/TypefaceUtils.cpp             |    2 +-
  native/android/input.cpp                      |   12 +-
  native/graphics/jni/imagedecoder.cpp          |    6 +-
- 78 files changed, 1848 insertions(+), 1041 deletions(-)
+ 79 files changed, 1918 insertions(+), 1051 deletions(-)
 
 diff --git a/cmds/app_process/app_main.cpp b/cmds/app_process/app_main.cpp
 index 4e41f2c1a..4ffc12b72 100644
@@ -1227,6 +1228,50 @@ index 0cfb648b2..c00a3f681 100644
      if (fd < 0) {
          jniThrowErrnoException(env, "nativePidFdOpen", errno);
          return -1;
+diff --git a/core/jni/android_view_Surface.cpp b/core/jni/android_view_Surface.cpp
+index ac7d786eb..20cfca357 100644
+--- a/core/jni/android_view_Surface.cpp
++++ b/core/jni/android_view_Surface.cpp
+@@ -31,15 +31,14 @@
+ #ifdef __ANDROID__
+ #include <private/android/AHardwareBufferHelpers.h>
+ 
+-#include "android_os_Parcel.h"
+-#include <binder/Parcel.h>
+-
+ #include <gui/BLASTBufferQueue.h>
+ #endif
++#include "android_os_Parcel.h"
++#include <binder/Parcel.h>
+ #include <gui/Surface.h>
++#include <gui/view/Surface.h>
+ #ifdef __ANDROID__
+ #include <gui/SurfaceControl.h>
+-#include <gui/view/Surface.h>
+ #endif
+ 
+ #include <ui/GraphicBuffer.h>
+@@ -335,6 +334,9 @@ static jlong nativeGetFromBlastBufferQueue(JNIEnv* env, jclass clazz, jlong nati
+     return reinterpret_cast<jlong>(surface.get());
+ }
+ 
++#endif  // __ANDROID__ (SurfaceControl / BLAST paths)
++
++#if defined(__ANDROID__) || defined(DROIDLET_HOST)
+ static jlong nativeReadFromParcel(JNIEnv* env, jclass clazz,
+         jlong nativeObject, jobject parcelObj) {
+     Parcel* parcel = parcelForJavaObject(env, parcelObj);
+@@ -504,9 +506,9 @@ static const JNINativeMethod gSurfaceMethods[] = {
+ #ifdef __ANDROID__
+         {"nativeCreateFromSurfaceControl", "(J)J", (void*)nativeCreateFromSurfaceControl},
+         {"nativeGetFromSurfaceControl", "(JJ)J", (void*)nativeGetFromSurfaceControl},
++#endif
+         {"nativeReadFromParcel", "(JLandroid/os/Parcel;)J", (void*)nativeReadFromParcel},
+         {"nativeWriteToParcel", "(JLandroid/os/Parcel;)V", (void*)nativeWriteToParcel},
+-#endif
+         {"nativeGetWidth", "(J)I", (void*)nativeGetWidth},
+         {"nativeGetHeight", "(J)I", (void*)nativeGetHeight},
+         {"nativeGetNextFrameNumber", "(J)J", (void*)nativeGetNextFrameNumber},
 diff --git a/core/jni/com_android_internal_content_FileSystemUtils.cpp b/core/jni/com_android_internal_content_FileSystemUtils.cpp
 index d89915d72..f8a7bba58 100644
 --- a/core/jni/com_android_internal_content_FileSystemUtils.cpp
@@ -3967,7 +4012,7 @@ index f824c1b79..7127d7d47 100644
      auto& graphicsCache = skiapipeline::PersistentGraphicsCache::get();
      contextOptions->fPersistentCache = &graphicsCache;
 diff --git a/libs/hwui/renderthread/EglManager.cpp b/libs/hwui/renderthread/EglManager.cpp
-index 60104452f..c199b8768 100644
+index 60104452f..a92a6a61c 100644
 --- a/libs/hwui/renderthread/EglManager.cpp
 +++ b/libs/hwui/renderthread/EglManager.cpp
 @@ -15,15 +15,25 @@
@@ -4061,7 +4106,7 @@ index 60104452f..c199b8768 100644
  EglManager::EglManager()
          : mEglDisplay(EGL_NO_DISPLAY)
          , mEglConfig(nullptr)
-@@ -109,13 +162,70 @@ EglManager::~EglManager() {
+@@ -109,13 +162,78 @@ EglManager::~EglManager() {
  void EglManager::initialize() {
      if (hasEglContext()) return;
  
@@ -4077,8 +4122,11 @@ index 60104452f..c199b8768 100644
 +    const char* platform = std::getenv("DROIDLET_EGL_PLATFORM");
 +    const bool forceWayland = platform != nullptr && std::strcmp(platform, "wayland") == 0;
 +    const bool forceX11 = platform != nullptr && std::strcmp(platform, "x11") == 0;
-+    const bool tryWaylandFirst =
-+            forceWayland || (!forceX11 && std::getenv("DISPLAY") == nullptr);
++    // Wayland is the primary presentation path; prefer it even when Xwayland
++    // also exports DISPLAY.  Set DROIDLET_EGL_PLATFORM=x11 to override.
++    const bool tryWaylandFirst = forceWayland ||
++            (!forceX11 && (std::getenv("WAYLAND_DISPLAY") != nullptr ||
++                           std::getenv("DISPLAY") == nullptr));
 +
 +    // Opt-in: render app surfaces on the presenter's Wayland connection and
 +    // attach them as subsurfaces of the presenter toplevel.  This bypasses the
@@ -4108,16 +4156,21 @@ index 60104452f..c199b8768 100644
 +        mWaylandEgl = mEglDisplay != EGL_NO_DISPLAY;
 +    }
 +    if (getPlatformDisplay != nullptr && mEglDisplay == EGL_NO_DISPLAY &&
-+            std::getenv("DISPLAY") != nullptr) {
-+        // Prefer X11 when both XWayland and Wayland are present: Mesa's
-+        // Wayland pbuffer path can crash when switching between several
-+        // offscreen surfaces (for example when a dialog opens).
++            !tryWaylandFirst && std::getenv("DISPLAY") != nullptr) {
 +        mEglDisplay = getPlatformDisplay(EGL_PLATFORM_X11_KHR, EGL_DEFAULT_DISPLAY, nullptr);
 +    }
 +    if (getPlatformDisplay != nullptr && mEglDisplay == EGL_NO_DISPLAY &&
-+            std::getenv("WAYLAND_DISPLAY") != nullptr && ensureWaylandCompositor()) {
++            std::getenv("WAYLAND_DISPLAY") != nullptr && tryWaylandFirst &&
++            ensureWaylandCompositor()) {
 +        mEglDisplay = getPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, gWaylandDisplay, nullptr);
 +        mWaylandEgl = mEglDisplay != EGL_NO_DISPLAY;
++    }
++    // Xwayland fallback when Wayland EGL is unavailable, unless Wayland was
++    // explicitly requested.
++    if (getPlatformDisplay != nullptr && mEglDisplay == EGL_NO_DISPLAY &&
++            !forceWayland && std::getenv("DISPLAY") != nullptr) {
++        mEglDisplay = getPlatformDisplay(EGL_PLATFORM_X11_KHR, EGL_DEFAULT_DISPLAY, nullptr);
++        mWaylandEgl = false;
 +    }
 +    LOG_ALWAYS_FATAL_IF(mEglDisplay == EGL_NO_DISPLAY,
 +                        "No host EGL display (need WAYLAND_DISPLAY or DISPLAY)");
@@ -4134,7 +4187,7 @@ index 60104452f..c199b8768 100644
      LOG_ALWAYS_FATAL_IF(eglInitialize(mEglDisplay, &major, &minor) == EGL_FALSE,
                          "Failed to initialize display %p! err=%s", mEglDisplay, eglErrorString());
  
-@@ -161,7 +271,8 @@ void EglManager::initialize() {
+@@ -161,7 +279,8 @@ void EglManager::initialize() {
            Properties::enableRenderEffectCache, version);
  }
  
@@ -4144,7 +4197,7 @@ index 60104452f..c199b8768 100644
      EGLint eglSwapBehavior =
              (swapBehavior == SwapBehavior::Preserved) ? EGL_SWAP_BEHAVIOR_PRESERVED_BIT : 0;
      EGLint attribs[] = {EGL_RENDERABLE_TYPE,
-@@ -181,7 +292,7 @@ EGLConfig EglManager::load8BitsConfig(EGLDisplay display, EglManager::SwapBehavi
+@@ -181,11 +300,14 @@ EGLConfig EglManager::load8BitsConfig(EGLDisplay display, EglManager::SwapBehavi
                          EGL_STENCIL_SIZE,
                          STENCIL_BUFFER_SIZE,
                          EGL_SURFACE_TYPE,
@@ -4153,7 +4206,39 @@ index 60104452f..c199b8768 100644
                          EGL_NONE};
      EGLConfig config = EGL_NO_CONFIG_KHR;
      EGLint numConfigs = 1;
-@@ -305,8 +416,9 @@ void EglManager::initExtensions() {
+-    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs != 1) {
++    // Mesa can return many matching configs for the same attribute set.
++    // eglChooseConfig still fills in the first one, so accept any count >= 1
++    // instead of requiring the vendor-curated single-config behaviour.
++    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs < 1) {
+         return EGL_NO_CONFIG_KHR;
+     }
+     return config;
+@@ -214,7 +336,10 @@ EGLConfig EglManager::load1010102Config(EGLDisplay display, SwapBehavior swapBeh
+                         EGL_NONE};
+     EGLConfig config = EGL_NO_CONFIG_KHR;
+     EGLint numConfigs = 1;
+-    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs != 1) {
++    // Mesa can return many matching configs for the same attribute set.
++    // eglChooseConfig still fills in the first one, so accept any count >= 1
++    // instead of requiring the vendor-curated single-config behaviour.
++    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs < 1) {
+         return EGL_NO_CONFIG_KHR;
+     }
+     return config;
+@@ -245,7 +370,10 @@ EGLConfig EglManager::loadFP16Config(EGLDisplay display, SwapBehavior swapBehavi
+                         EGL_NONE};
+     EGLConfig config = EGL_NO_CONFIG_KHR;
+     EGLint numConfigs = 1;
+-    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs != 1) {
++    // Mesa can return many matching configs for the same attribute set.
++    // eglChooseConfig still fills in the first one, so accept any count >= 1
++    // instead of requiring the vendor-curated single-config behaviour.
++    if (!eglChooseConfig(display, attribs, &config, numConfigs, &numConfigs) || numConfigs < 1) {
+         return EGL_NO_CONFIG_KHR;
+     }
+     return config;
+@@ -305,8 +433,9 @@ void EglManager::initExtensions() {
      EglExtensions.bufferAge =
              extensions.has("EGL_EXT_buffer_age") || extensions.has("EGL_KHR_partial_update");
      EglExtensions.setDamage = extensions.has("EGL_KHR_partial_update");
@@ -4165,7 +4250,7 @@ index 60104452f..c199b8768 100644
  
      EglExtensions.glColorSpace = extensions.has("EGL_KHR_gl_colorspace");
      EglExtensions.noConfigContext = extensions.has("EGL_KHR_no_config_context");
-@@ -315,7 +427,6 @@ void EglManager::initExtensions() {
+@@ -315,7 +444,6 @@ void EglManager::initExtensions() {
      EglExtensions.displayP3 = extensions.has("EGL_EXT_gl_colorspace_display_p3_passthrough");
      EglExtensions.hdr = extensions.has("EGL_EXT_gl_colorspace_bt2020_pq");
      EglExtensions.contextPriority = extensions.has("EGL_IMG_context_priority");
@@ -4173,7 +4258,7 @@ index 60104452f..c199b8768 100644
      EglExtensions.fenceSync = extensions.has("EGL_KHR_fence_sync");
      EglExtensions.waitSync = extensions.has("EGL_KHR_wait_sync");
      EglExtensions.nativeFenceSync = extensions.has("EGL_ANDROID_native_fence_sync");
-@@ -329,18 +440,50 @@ void EglManager::loadConfigs() {
+@@ -329,18 +457,53 @@ void EglManager::loadConfigs() {
      // Note: The default pixel format is RGBA_8888, when other formats are
      // available, we should check the target pixel format and configure the
      // attributes list properly.
@@ -4196,8 +4281,11 @@ index 60104452f..c199b8768 100644
 +    mEglConfig = EGL_NO_CONFIG_KHR;
 +    const bool forcePbuffer = std::getenv("DROIDLET_EGL_PBUFFER") != nullptr;
 +    if (mWaylandEgl && !forcePbuffer) {
-+        mEglConfig = load8BitsConfig(mEglDisplay, mSwapBehavior,
-+                                     EGL_WINDOW_BIT | EGL_PBUFFER_BIT);
++        // Mesa's Wayland platform exposes only EGL_WINDOW_BIT configs; it
++        // has no pbuffer-capable configs.  The host bridge creates a
++        // wl_egl_window for every ANativeWindow, so a window config is the
++        // correct one here.
++        mEglConfig = load8BitsConfig(mEglDisplay, mSwapBehavior, EGL_WINDOW_BIT);
 +        if (mEglConfig != EGL_NO_CONFIG_KHR) {
 +            mUseWaylandWindowSurfaces = true;
 +            ALOGI("using unmapped Wayland window surfaces for the in-process host");
@@ -4234,7 +4322,7 @@ index 60104452f..c199b8768 100644
  
      // When we reach this point, we have a valid swap behavior
      if (EglExtensions.pixelFormatFloat) {
-@@ -367,10 +510,10 @@ void EglManager::createContext() {
+@@ -367,10 +530,10 @@ void EglManager::createContext() {
          contextAttributes.push_back(EGL_CONTEXT_PRIORITY_LEVEL_IMG);
          contextAttributes.push_back(Properties::contextPriority);
      }
@@ -4249,16 +4337,54 @@ index 60104452f..c199b8768 100644
      contextAttributes.push_back(EGL_NONE);
      mEglContext = eglCreateContext(
              mEglDisplay, EglExtensions.noConfigContext ? ((EGLConfig) nullptr) : mEglConfig,
-@@ -383,7 +526,7 @@ void EglManager::createPBufferSurface() {
+@@ -383,9 +546,43 @@ void EglManager::createPBufferSurface() {
      LOG_ALWAYS_FATAL_IF(mEglDisplay == EGL_NO_DISPLAY,
                          "usePBufferSurface() called on uninitialized GlobalContext!");
  
 -    if (mPBufferSurface == EGL_NO_SURFACE && !EglExtensions.surfacelessContext) {
+-        EGLint attribs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
+-        mPBufferSurface = eglCreatePbufferSurface(mEglDisplay, mEglConfig, attribs);
 +    if (mPBufferSurface == EGL_NO_SURFACE) {
-         EGLint attribs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
-         mPBufferSurface = eglCreatePbufferSurface(mEglDisplay, mEglConfig, attribs);
++#ifdef DROIDLET_HOST
++        // Mesa's Wayland platform exposes only EGL_WINDOW_BIT configs, so a
++        // pbuffer cannot be created with mEglConfig.  Use a 1x1 wl_egl_window
++        // surface for the bootstrap context instead.
++        if (mWaylandEgl) {
++            wl_compositor* compositor = gWaylandCompositor != nullptr
++                    ? gWaylandCompositor
++                    : droidlet::waylandHostCompositor();
++            if (compositor == nullptr && ensureWaylandCompositor()) {
++                compositor = gWaylandCompositor;
++            }
++            if (compositor != nullptr) {
++                wl_surface* waylandSurface = wl_compositor_create_surface(compositor);
++                wl_egl_window* eglWindow = waylandSurface != nullptr
++                        ? wl_egl_window_create(waylandSurface, 1, 1) : nullptr;
++                if (eglWindow != nullptr) {
++                    mPBufferSurface = eglCreateWindowSurface(
++                            mEglDisplay, mEglConfig,
++                            reinterpret_cast<EGLNativeWindowType>(eglWindow), nullptr);
++                    if (mPBufferSurface != EGL_NO_SURFACE) {
++                        mPBufferWaylandSurface = waylandSurface;
++                        mPBufferEglWindow = eglWindow;
++                    } else {
++                        wl_egl_window_destroy(eglWindow);
++                        wl_surface_destroy(waylandSurface);
++                    }
++                } else if (waylandSurface != nullptr) {
++                    wl_surface_destroy(waylandSurface);
++                }
++            }
++        }
++#endif
++        if (mPBufferSurface == EGL_NO_SURFACE) {
++            EGLint attribs[] = {EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE};
++            mPBufferSurface = eglCreatePbufferSurface(mEglDisplay, mEglConfig, attribs);
++        }
          LOG_ALWAYS_FATAL_IF(mPBufferSurface == EGL_NO_SURFACE,
-@@ -502,36 +645,346 @@ Result<EGLSurface, EGLint> EglManager::createSurface(EGLNativeWindowType window,
+                             "Failed to create a pixel buffer display=%p, "
+                             "mEglConfig=%p, error=%s",
+@@ -502,36 +699,346 @@ Result<EGLSurface, EGLint> EglManager::createSurface(EGLNativeWindowType window,
          }
      }
  
@@ -4306,15 +4432,10 @@ index 60104452f..c199b8768 100644
      if (surface == EGL_NO_SURFACE) {
 -        return Error<EGLint>{eglGetError()};
 +        return Error<EGLint>{offscreenError};
-     }
++    }
 +    return surface;
 +}
- 
--    if (mSwapBehavior != SwapBehavior::Preserved) {
--        LOG_ALWAYS_FATAL_IF(eglSurfaceAttrib(mEglDisplay, surface, EGL_SWAP_BEHAVIOR,
--                                             EGL_BUFFER_DESTROYED) == EGL_FALSE,
--                            "Failed to set swap behavior to destroyed for window %p, eglErr = %s",
--                            (void*)window, eglErrorString());
++
 +EGLSurface EglManager::createOffscreenSurface(EGLNativeWindowType window, EGLint* errOut,
 +                                               const EGLint* attribs) {
 +    const int32_t width = std::max(1, ANativeWindow_getWidth(window));
@@ -4413,12 +4534,11 @@ index 60104452f..c199b8768 100644
 +        droidlet::waylandHostSetLayerShared(window, false);
      }
  
--    if (overrideWindowDataSpaceForHdr) {
--        // This relies on knowing that EGL will not re-set the dataspace after the call to
--        // eglCreateWindowSurface. Since the handling of the colorspace extension is largely
--        // implemented in libEGL in the platform, we can safely assume this is the case
--        int32_t err = ANativeWindow_setBuffersDataSpace(window, P3_XRB);
--        LOG_ALWAYS_FATAL_IF(err, "Failed to ANativeWindow_setBuffersDataSpace %d", err);
+-    if (mSwapBehavior != SwapBehavior::Preserved) {
+-        LOG_ALWAYS_FATAL_IF(eglSurfaceAttrib(mEglDisplay, surface, EGL_SWAP_BEHAVIOR,
+-                                             EGL_BUFFER_DESTROYED) == EGL_FALSE,
+-                            "Failed to set swap behavior to destroyed for window %p, eglErr = %s",
+-                            (void*)window, eglErrorString());
 +    wl_compositor* waylandCompositor = gWaylandCompositor != nullptr
 +            ? gWaylandCompositor : droidlet::waylandHostCompositor();
 +    if (mUseWaylandWindowSurfaces && mWaylandEgl && waylandCompositor != nullptr) {
@@ -4446,9 +4566,15 @@ index 60104452f..c199b8768 100644
 +            wl_surface_destroy(waylandSurface);
 +        }
 +        ALOGW("Failed to create unmapped Wayland surface; using pbuffer");
-+    }
+     }
 +#endif
-+
+ 
+-    if (overrideWindowDataSpaceForHdr) {
+-        // This relies on knowing that EGL will not re-set the dataspace after the call to
+-        // eglCreateWindowSurface. Since the handling of the colorspace extension is largely
+-        // implemented in libEGL in the platform, we can safely assume this is the case
+-        int32_t err = ANativeWindow_setBuffersDataSpace(window, P3_XRB);
+-        LOG_ALWAYS_FATAL_IF(err, "Failed to ANativeWindow_setBuffersDataSpace %d", err);
 +    EGLint pbufferAttribs[] = {EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE};
 +    EGLSurface surface = eglCreatePbufferSurface(mEglDisplay, mEglConfig, pbufferAttribs);
 +    if (surface == EGL_NO_SURFACE) {
@@ -4618,7 +4744,7 @@ index 60104452f..c199b8768 100644
  }
  
  void EglManager::destroy() {
-@@ -552,6 +1005,7 @@ void EglManager::destroy() {
+@@ -552,6 +1059,7 @@ void EglManager::destroy() {
  }
  
  bool EglManager::makeCurrent(EGLSurface surface, EGLint* errOut, bool force) {
@@ -4626,7 +4752,7 @@ index 60104452f..c199b8768 100644
      if (!force && isCurrent(surface)) return false;
  
      if (surface == EGL_NO_SURFACE) {
-@@ -590,6 +1044,7 @@ EGLint EglManager::queryBufferAge(EGLSurface surface) {
+@@ -590,6 +1098,7 @@ EGLint EglManager::queryBufferAge(EGLSurface surface) {
  }
  
  Frame EglManager::beginFrame(EGLSurface surface) {
@@ -4634,7 +4760,7 @@ index 60104452f..c199b8768 100644
      LOG_ALWAYS_FATAL_IF(surface == EGL_NO_SURFACE, "Tried to beginFrame on EGL_NO_SURFACE!");
      makeCurrent(surface);
      Frame frame;
-@@ -597,11 +1052,12 @@ Frame EglManager::beginFrame(EGLSurface surface) {
+@@ -597,11 +1106,12 @@ Frame EglManager::beginFrame(EGLSurface surface) {
      eglQuerySurface(mEglDisplay, surface, EGL_WIDTH, &frame.mWidth);
      eglQuerySurface(mEglDisplay, surface, EGL_HEIGHT, &frame.mHeight);
      frame.mBufferAge = queryBufferAge(surface);
@@ -4648,7 +4774,7 @@ index 60104452f..c199b8768 100644
  #ifdef EGL_KHR_partial_update
      if (EglExtensions.setDamage && mSwapBehavior == SwapBehavior::BufferAge) {
          EGLint rects[4];
-@@ -624,9 +1080,19 @@ bool EglManager::swapBuffers(const Frame& frame, const SkRect& screenDirty) {
+@@ -624,9 +1134,19 @@ bool EglManager::swapBuffers(const Frame& frame, const SkRect& screenDirty) {
          fence();
      }
  
@@ -4671,7 +4797,7 @@ index 60104452f..c199b8768 100644
  
      EGLint err = eglGetError();
      if (CC_LIKELY(err == EGL_SUCCESS)) {
-@@ -646,9 +1112,9 @@ bool EglManager::swapBuffers(const Frame& frame, const SkRect& screenDirty) {
+@@ -646,9 +1166,9 @@ bool EglManager::swapBuffers(const Frame& frame, const SkRect& screenDirty) {
  }
  
  void EglManager::fence() {
@@ -4684,7 +4810,7 @@ index 60104452f..c199b8768 100644
  }
  
  bool EglManager::setPreserveBuffer(EGLSurface surface, bool preserve) {
-@@ -701,7 +1167,7 @@ status_t EglManager::fenceWait(int fence) {
+@@ -701,7 +1221,7 @@ status_t EglManager::fenceWait(int fence) {
              return -errno;
          }
          EGLint attribs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, fenceFd, EGL_NONE};
@@ -4693,7 +4819,7 @@ index 60104452f..c199b8768 100644
          if (sync == EGL_NO_SYNC_KHR) {
              close(fenceFd);
              ALOGE("EglManager::fenceWait: error creating EGL fence: %#x", eglGetError());
-@@ -711,9 +1177,9 @@ status_t EglManager::fenceWait(int fence) {
+@@ -711,9 +1231,9 @@ status_t EglManager::fenceWait(int fence) {
          // XXX: The spec draft is inconsistent as to whether this should
          // return an EGLint or void.  Ignore the return value for now, as
          // it's not strictly needed.
@@ -4705,7 +4831,7 @@ index 60104452f..c199b8768 100644
          if (eglErr != EGL_SUCCESS) {
              ALOGE("EglManager::fenceWait: error waiting for EGL fence: %#x", eglErr);
              return UNKNOWN_ERROR;
-@@ -737,14 +1203,14 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
+@@ -737,14 +1257,14 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
      }
  
      if (EglExtensions.nativeFenceSync) {
@@ -4722,7 +4848,7 @@ index 60104452f..c199b8768 100644
          if (fenceFd == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
              ALOGE("EglManager::createReleaseFence: error dup'ing native fence "
                    "fd: %#x",
-@@ -759,7 +1225,7 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
+@@ -759,7 +1279,7 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
              // wait on that before replacing it with another fence to
              // ensure that all outstanding buffer accesses have completed
              // before the producer accesses it.
@@ -4731,7 +4857,7 @@ index 60104452f..c199b8768 100644
              if (result == EGL_FALSE) {
                  ALOGE("EglManager::createReleaseFence: error waiting for previous fence: %#x",
                        eglGetError());
-@@ -768,12 +1234,12 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
+@@ -768,12 +1288,12 @@ status_t EglManager::createReleaseFence(bool useFenceSync, EGLSyncKHR* eglFence,
                  ALOGE("EglManager::createReleaseFence: timeout waiting for previous fence");
                  return TIMED_OUT;
              }
@@ -4747,7 +4873,7 @@ index 60104452f..c199b8768 100644
              ALOGE("EglManager::createReleaseFence: error creating fence: %#x", eglGetError());
              return UNKNOWN_ERROR;
 diff --git a/libs/hwui/renderthread/EglManager.h b/libs/hwui/renderthread/EglManager.h
-index b8f8c9267..cc8efde6a 100644
+index b8f8c9267..36aba2bb2 100644
 --- a/libs/hwui/renderthread/EglManager.h
 +++ b/libs/hwui/renderthread/EglManager.h
 @@ -18,12 +18,22 @@
@@ -4826,7 +4952,7 @@ index b8f8c9267..cc8efde6a 100644
      void loadConfigs();
      void createContext();
      EGLint queryBufferAge(EGLSurface surface);
-@@ -108,6 +149,13 @@ private:
+@@ -108,6 +149,17 @@ private:
      EGLSurface mCurrentSurface;
      bool mHasWideColorGamutSupport;
      SwapBehavior mSwapBehavior = SwapBehavior::Discard;
@@ -4835,6 +4961,10 @@ index b8f8c9267..cc8efde6a 100644
 +    bool mWaylandEgl = false;
 +    bool mUseWaylandWindowSurfaces = false;
 +    bool mSharedSubsurface = false;
++    // Bootstrap render-thread surface.  Mesa's Wayland platform has no
++    // pbuffer-capable configs, so this is a 1x1 wl_egl_window surface.
++    wl_surface* mPBufferWaylandSurface = nullptr;
++    wl_egl_window* mPBufferEglWindow = nullptr;
 +#endif
 +    std::unordered_map<EGLSurface, OffscreenSurface> mOffscreenSurfaces;
  };
@@ -5122,3 +5252,6 @@ index 9f85dd02f..d95cb0441 100644
  
      return result;
  }
+-- 
+2.43.0
+

@@ -1,12 +1,12 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From b1e9e23212d26496ddd5422aead78fa1dea896fc Mon Sep 17 00:00:00 2001
 From: OpenCode Bot <opencode@example.com>
 Date: Mon, 16 Nov 2026 16:00:51 +0000
 Subject: [PATCH] droidlet: host port for android17-release
 
 ---
- liblog/include/log/log_main.h |  22 +++----
- liblog/properties.cpp         | 116 ++++++++++++++++++++++++++++++++--
- 2 files changed, 121 insertions(+), 17 deletions(-)
+ liblog/include/log/log_main.h |  22 +++---
+ liblog/properties.cpp         | 134 ++++++++++++++++++++++++++++++++--
+ 2 files changed, 138 insertions(+), 18 deletions(-)
 
 diff --git a/liblog/include/log/log_main.h b/liblog/include/log/log_main.h
 index 0cb7dd7..96918a3 100644
@@ -49,7 +49,7 @@ index 0cb7dd7..96918a3 100644
  /*
   * Assertion that generates a log message when the assertion fails.
 diff --git a/liblog/properties.cpp b/liblog/properties.cpp
-index f5ce5ef..f6c1fff 100644
+index f5ce5ef..d01a6c8 100644
 --- a/liblog/properties.cpp
 +++ b/liblog/properties.cpp
 @@ -23,6 +23,8 @@
@@ -61,11 +61,14 @@ index f5ce5ef..f6c1fff 100644
  
  #include <android-base/macros.h>
  
-@@ -302,16 +304,118 @@ int __android_log_security() {
+@@ -302,16 +304,134 @@ int __android_log_security() {
  
  #else
  
 -int __android_log_is_loggable(int prio, const char*, int) {
+-  int minimum_priority = __android_log_get_minimum_priority();
+-  if (minimum_priority == ANDROID_LOG_DEFAULT) {
+-    minimum_priority = ANDROID_LOG_INFO;
 +namespace {
 +
 +int priority_for_char(char c) {
@@ -82,72 +85,86 @@ index f5ce5ef..f6c1fff 100644
 +  }
 +}
 +
-+int configured_minimum_priority() {
-   int minimum_priority = __android_log_get_minimum_priority();
--  if (minimum_priority == ANDROID_LOG_DEFAULT) {
--    minimum_priority = ANDROID_LOG_INFO;
-+  if (minimum_priority != ANDROID_LOG_DEFAULT) {
-+    return minimum_priority;
-+  }
-+  const char* value = getenv("DROIDLET_LOG_LEVEL");
-+  if (value == nullptr || value[0] == '\0') {
-+    return ANDROID_LOG_DEFAULT;
-+  }
-+  int parsed = priority_for_char(value[0]);
-+  if (parsed >= 0) {
-+    return parsed;
-+  }
-+  char* end = nullptr;
-+  long numeric = strtol(value, &end, 10);
-+  if (end != value && *end == '\0' && numeric >= ANDROID_LOG_VERBOSE &&
-+      numeric <= ANDROID_LOG_SILENT) {
-+    return static_cast<int>(numeric);
-+  }
-+  return ANDROID_LOG_DEFAULT;
-+}
-+
 +struct LogFilter {
 +  std::string tag;
 +  int priority;
 +  bool wildcard;
 +};
 +
-+const std::vector<LogFilter>& log_filters() {
-+  static const std::vector<LogFilter> filters = [] {
-+    std::vector<LogFilter> result;
-+    const char* spec = getenv("DROIDLET_LOG_TAGS");
-+    if (spec == nullptr || spec[0] == '\0') {
-+      spec = getenv("ANDROID_LOG_TAGS");
-+    }
-+    if (spec == nullptr) {
-+      return result;
-+    }
-+    std::string text(spec);
-+    size_t start = 0;
-+    while (start < text.size()) {
-+      size_t end = text.find_first_of(" ,", start);
-+      std::string entry = text.substr(start, end == std::string::npos
-+                                                  ? std::string::npos
-+                                                  : end - start);
-+      start = end == std::string::npos ? text.size() : end + 1;
-+      if (entry.empty()) {
-+        continue;
++struct LogConfig {
++  int minimum_priority = ANDROID_LOG_DEFAULT;
++  std::vector<LogFilter> filters;
++};
++
++LogConfig load_log_config() {
++  LogConfig config;
++
++  if (const char* value = getenv("DROIDLET_LOG_LEVEL");
++      value != nullptr && value[0] != '\0') {
++    int parsed = priority_for_char(value[0]);
++    if (parsed < 0) {
++      char* end = nullptr;
++      const long numeric = strtol(value, &end, 10);
++      if (end != value && *end == '\0' && numeric >= ANDROID_LOG_VERBOSE &&
++          numeric <= ANDROID_LOG_SILENT) {
++        parsed = static_cast<int>(numeric);
 +      }
-+      size_t colon = entry.find(':');
-+      std::string tag = entry.substr(0, colon);
-+      int priority = ANDROID_LOG_VERBOSE;
-+      if (colon != std::string::npos && colon + 1 < entry.size()) {
-+        int parsed = priority_for_char(entry[colon + 1]);
-+        if (parsed >= 0) {
-+          priority = parsed;
-+        }
-+      }
-+      result.push_back(LogFilter{tag, priority, tag == "*"});
 +    }
-+    return result;
-+  }();
-+  return filters;
++    if (parsed >= 0) {
++      config.minimum_priority = parsed;
++    }
++  }
++
++  const char* spec = getenv("DROIDLET_LOG_TAGS");
++  if (spec == nullptr || spec[0] == '\0') {
++    spec = getenv("ANDROID_LOG_TAGS");
++  }
++  if (spec == nullptr) {
++    return config;
++  }
++
++  std::string text(spec);
++  size_t start = 0;
++  while (start < text.size()) {
++    size_t end = text.find_first_of(" ,", start);
++    std::string entry = text.substr(
++        start, end == std::string::npos ? std::string::npos : end - start);
++    start = end == std::string::npos ? text.size() : end + 1;
++    if (entry.empty()) {
++      continue;
++    }
++    size_t colon = entry.find(':');
++    std::string tag = entry.substr(0, colon);
++    int priority = ANDROID_LOG_VERBOSE;
++    if (colon != std::string::npos && colon + 1 < entry.size()) {
++      int parsed = priority_for_char(entry[colon + 1]);
++      if (parsed >= 0) {
++        priority = parsed;
++      }
++    }
++    config.filters.push_back(LogFilter{tag, priority, tag == "*"});
++  }
++  return config;
 +}
++
++LogConfig& log_config() {
++  static LogConfig config = load_log_config();
++  return config;
++}
++
++// Read the environment once during startup, before any thread can call
++// getenv() concurrently with a library or app calling setenv().
++__attribute__((constructor)) void init_log_config_early() { (void)log_config(); }
++
++int configured_minimum_priority() {
++  const int minimum_priority = __android_log_get_minimum_priority();
++  if (minimum_priority != ANDROID_LOG_DEFAULT) {
++    return minimum_priority;
++  }
++  return log_config().minimum_priority;
++}
++
++const std::vector<LogFilter>& log_filters() { return log_config().filters; }
 +
 +}  // namespace
 +
@@ -186,3 +203,6 @@ index f5ce5ef..f6c1fff 100644
  }
  
  int __android_log_is_debuggable() {
+-- 
+2.43.0
+

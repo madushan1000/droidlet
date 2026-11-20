@@ -123,10 +123,15 @@ final class DroidletLauncherSystemServices {
                         .getDeclaredConstructor().newInstance();
                 Class<?> capsClass = caps.getClass();
                 Method add = capsClass.getMethod("addCapability", int.class);
+                add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_METERED", 11));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_INTERNET", 12));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_RESTRICTED", 13));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_TRUSTED", 14));
+                add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_VPN", 15));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_VALIDATED", 16));
+                add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_ROAMING", 18));
+                Method addTransport = capsClass.getMethod("addTransportType", int.class);
+                addTransport.invoke(caps, staticInt(capsClass, "TRANSPORT_WIFI", 1));
                 mCapabilities = caps;
             }
             return mCapabilities;
@@ -359,7 +364,19 @@ final class DroidletLauncherSystemServices {
             String name = method.getName();
             if (name.startsWith("isRole") || "isRoleAvailableAsUser".equals(name)
                     || "isRoleHeldAsUser".equals(name)) {
-                return false;
+                // The host runs exactly one app, so it is also the browser.
+                // Fennec/Fenix uses the default-browser role to decide
+                // whether to show the first-run "set as default" prompt.
+                String role = null;
+                if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof String) {
+                            role = (String) arg;
+                            break;
+                        }
+                    }
+                }
+                return "android.app.role.BROWSER".equals(role);
             }
             Class<?> returnType = method.getReturnType();
             if ("android.content.pm.ParceledListSlice".equals(returnType.getName())) {
