@@ -27,6 +27,7 @@ droidlet_host_gralloc = static_library(
   ],
   cpp_args: ['-std=c++20', '-D__INTRODUCED_IN(x)=', '-DDROIDLET_HOST=1'],
   dependencies: [
+    dependency('gbm'),
     libaidl_android_hardware_graphics_common_dep,
     libaidl_android_hardware_common_dep,
   ],

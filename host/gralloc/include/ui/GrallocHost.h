@@ -9,8 +9,8 @@
  * The wire format is deliberately a normal native_handle_t carrying one fd and
  * a fixed metadata payload, so a buffer can be flattened through binder and
  * imported by the host composer exactly like a real gralloc buffer.  The fd is
- * an mmap-able, CPU-accessible buffer; today it is a memfd, later it can be a
- * dma-buf (dma-heap) without changing the handle layout, the mapper or the
+ * an mmap-able, CPU-accessible buffer backed by a GBM/GPU dma-buf, with a
+ * memfd fallback, without changing the handle layout, the mapper or the
  * composer.
  */
 
@@ -36,8 +36,8 @@ namespace android {
 // (mmap-able, CPU accessible); the tag only selects the cache-maintenance
 // hooks around CPU access.
 enum class HostBufferBackend : int32_t {
-    Memfd = 0,    // memfd_create(MFD_CLOEXEC)
-    DmaHeap = 1,  // /dev/dma_heap/* via DMA_HEAP_IOCTL_ALLOC
+    Memfd = 0,  // memfd_create(MFD_CLOEXEC)
+    Gbm = 1,    // GPU render node via GBM (dma-buf)
 };
 
 // Everything needed to describe (and later remap) a host buffer.
@@ -74,7 +74,8 @@ public:
 std::unique_ptr<HostBufferFdAllocator> createMemfdHostBufferFdAllocator();
 
 // Selects a backend.  `requested` is usually DROIDLET_GRALLOC_BACKEND or
-// nullptr; a missing/unavailable backend falls back to memfd with a warning.
+// nullptr (default: dma-buf/GPU).  A missing/unavailable backend falls back to
+// memfd with a warning.
 std::unique_ptr<HostBufferFdAllocator> createHostBufferFdAllocator(
         const char* requested = nullptr);
 
@@ -110,8 +111,9 @@ bool hostBufferIsHostHandle(const native_handle_t* handle);
 // Duplicates the handle's fd with CLOEXEC; returns -1 on failure.
 int hostBufferDupFd(const native_handle_t* handle);
 
-// CPU cache maintenance around a mapping.  memfd needs nothing; dma-buf heaps
-// need DMA_BUF_IOCTL_SYNC.  Called by the mapper from lock()/unlock().
+// CPU cache maintenance around a mapping.  memfd needs nothing; the GBM
+// dma-buf backend needs DMA_BUF_IOCTL_SYNC.  Called by the mapper from
+// lock()/unlock().
 status_t hostBufferBeginCpuAccess(HostBufferBackend backend, int fd);
 status_t hostBufferEndCpuAccess(HostBufferBackend backend, int fd);
 

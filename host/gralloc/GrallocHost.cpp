@@ -1,9 +1,9 @@
 /*
  * Host gralloc backend for droidlet.  See ui/GrallocHost.h for the design.
  *
- * Buffers are plain mmap-able fds: today a memfd, later a dma-buf.  The
- * native_handle_t metadata is versioned so the format can grow without
- * changing the mapper/composer contract.
+ * Buffers are plain mmap-able fds backed by a GPU GBM dma-buf, with a memfd
+ * fallback.  The native_handle_t metadata is versioned so the format can grow
+ * without changing the mapper/composer contract.
  */
 
 #define LOG_TAG "GrallocHost"
@@ -22,6 +22,7 @@
 #pragma clang diagnostic pop
 
 #include <fcntl.h>
+#include <gbm.h>
 #include <linux/memfd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -35,26 +36,20 @@
 #define DROIDLET_HAVE_DMA_BUF_H 0
 #endif
 
-#if __has_include(<linux/dma-heap.h>)
-#include <linux/dma-heap.h>
-#define DROIDLET_HAVE_DMA_HEAP_H 1
-#else
-#define DROIDLET_HAVE_DMA_HEAP_H 0
-#endif
-
 #include <algorithm>
 #include <cerrno>
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <mutex>
 
 #include <ui/GraphicBufferMapper.h>
 
 namespace android {
 namespace {
 
-// Align rows so a future dma-buf backend and any accelerated consumer see the
+// Align rows so the dma-buf backends and any accelerated consumer see the
 // same layout.  64 bytes covers RGBA8 and everything wider.
 constexpr uint32_t kHostBufferStrideAlignment = 64;
 
@@ -88,6 +83,33 @@ uint32_t computeStridePixels(uint32_t width, uint32_t bpp) {
 bool isLogicalPixelFormat(PixelFormat format) {
     return format == PIXEL_FORMAT_TRANSLUCENT || format == PIXEL_FORMAT_TRANSPARENT ||
             format == PIXEL_FORMAT_OPAQUE;
+}
+
+uint32_t gbmFormatForPixelFormat(PixelFormat format) {
+    switch (format) {
+        case PIXEL_FORMAT_RGBA_8888:
+            return GBM_FORMAT_ABGR8888;
+        case PIXEL_FORMAT_RGBX_8888:
+            return GBM_FORMAT_XBGR8888;
+        case PIXEL_FORMAT_RGB_888:
+            return GBM_FORMAT_RGB888;
+        case PIXEL_FORMAT_RGB_565:
+            return GBM_FORMAT_RGB565;
+        case PIXEL_FORMAT_BGRA_8888:
+            return GBM_FORMAT_ARGB8888;
+        case PIXEL_FORMAT_RGBA_FP16:
+            return GBM_FORMAT_ABGR16161616F;
+        case PIXEL_FORMAT_RGBA_1010102:
+            return GBM_FORMAT_ABGR2101010;
+        case PIXEL_FORMAT_BGRA_1010102:
+            return GBM_FORMAT_ARGB2101010;
+        case PIXEL_FORMAT_BGRX_1010102:
+            return GBM_FORMAT_XRGB2101010;
+        case PIXEL_FORMAT_R_8:
+            return GBM_FORMAT_R8;
+        default:
+            return 0;
+    }
 }
 
 }  // namespace
@@ -150,7 +172,7 @@ status_t hostBufferReadHandle(const native_handle_t* handle, HostBufferInfo* out
 
     const int32_t backend = ints[kHandleBackendIndex];
     if (backend != static_cast<int32_t>(HostBufferBackend::Memfd) &&
-        backend != static_cast<int32_t>(HostBufferBackend::DmaHeap)) {
+        backend != static_cast<int32_t>(HostBufferBackend::Gbm)) {
         return BAD_TYPE;
     }
 
@@ -191,7 +213,7 @@ status_t hostBufferBeginCpuAccess(HostBufferBackend backend, int fd) {
         case HostBufferBackend::Memfd:
             // Coherent by construction; nothing to do.
             return OK;
-        case HostBufferBackend::DmaHeap: {
+        case HostBufferBackend::Gbm: {
 #if DROIDLET_HAVE_DMA_BUF_H
             struct dma_buf_sync sync {};
             sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_RW;
@@ -212,7 +234,7 @@ status_t hostBufferEndCpuAccess(HostBufferBackend backend, int fd) {
     switch (backend) {
         case HostBufferBackend::Memfd:
             return OK;
-        case HostBufferBackend::DmaHeap: {
+        case HostBufferBackend::Gbm: {
 #if DROIDLET_HAVE_DMA_BUF_H
             struct dma_buf_sync sync {};
             sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_RW;
@@ -266,65 +288,142 @@ public:
     }
 };
 
-class DmaHeapHostBufferFdAllocator final : public HostBufferFdAllocator {
+class GbmHostBufferFdAllocator final : public HostBufferFdAllocator {
 public:
-    const char* name() const override { return "dmaheap"; }
-    HostBufferBackend backend() const override { return HostBufferBackend::DmaHeap; }
+    ~GbmHostBufferFdAllocator() override {
+        if (mDevice != nullptr) {
+            gbm_device_destroy(mDevice);
+        }
+        if (mDeviceFd >= 0) {
+            close(mDeviceFd);
+        }
+    }
+
+    const char* name() const override { return "dma-buf"; }
+    HostBufferBackend backend() const override { return HostBufferBackend::Gbm; }
 
     int allocate(HostBufferInfo& info) override {
-        info.backend = HostBufferBackend::DmaHeap;
-#if DROIDLET_HAVE_DMA_HEAP_H
-        const char* envPath = std::getenv("DROIDLET_DMA_HEAP_PATH");
-        const char* path = (envPath != nullptr && *envPath != '\0')
-                ? envPath : "/dev/dma_heap/system";
-        base::unique_fd heap(open(path, O_RDONLY | O_CLOEXEC));
-        if (heap.get() < 0) {
-            ALOGW("dma-heap %s unavailable (%s); falling back to memfd", path,
-                  strerror(errno));
+        info.backend = HostBufferBackend::Gbm;
+
+        std::lock_guard<std::mutex> lock(mLock);
+        if (!ensureDevice()) {
             return fallback(info);
         }
 
-        struct dma_heap_allocation_data data {};
-        data.len = info.size;
-        data.fd_flags = O_RDWR | O_CLOEXEC;
-        data.heap_flags = 0;
-        if (ioctl(heap.get(), DMA_HEAP_IOCTL_ALLOC, &data) != 0) {
-            ALOGW("DMA_HEAP_IOCTL_ALLOC(%" PRIu64 ") failed: %s; falling back to memfd",
-                  info.size, strerror(errno));
+        const uint32_t format = gbmFormatForPixelFormat(info.format);
+        if (format == 0) {
+            ALOGW("GBM cannot represent host gralloc format 0x%x; falling back to memfd",
+                  info.format);
+            return fallback(info);
+        }
+        if (info.layerCount != 1) {
+            ALOGW("GBM backend does not support layerCount=%u; falling back to memfd",
+                  info.layerCount);
             return fallback(info);
         }
 
-        const int fd = static_cast<int>(data.fd);
-        if (hostBufferBeginCpuAccess(HostBufferBackend::DmaHeap, fd) != OK) {
-            ALOGW("dma-buf CPU sync failed; falling back to memfd");
+        uint32_t flags = GBM_BO_USE_LINEAR | GBM_BO_USE_RENDERING;
+        gbm_bo* bo = gbm_bo_create(mDevice, info.width, info.height, format, flags);
+        if (bo == nullptr) {
+            // Some drivers reject linear render targets even though they can
+            // still hand out a linear texture buffer.
+            flags = GBM_BO_USE_LINEAR;
+            bo = gbm_bo_create(mDevice, info.width, info.height, format, flags);
+        }
+        if (bo == nullptr) {
+            ALOGW("gbm_bo_create(%ux%u format=0x%x) failed; falling back to memfd",
+                  info.width, info.height, format);
+            return fallback(info);
+        }
+
+        const uint32_t stride = gbm_bo_get_stride(bo);
+        const uint32_t bpp = bytesPerPixel(info.format);
+        if (bpp == 0 || stride < static_cast<uint64_t>(info.width) * bpp ||
+            stride % bpp != 0) {
+            ALOGW("GBM returned unusable stride=%u for format=0x%x; falling back to memfd",
+                  stride, info.format);
+            gbm_bo_destroy(bo);
+            return fallback(info);
+        }
+
+        int fd = gbm_bo_get_fd(bo);
+        gbm_bo_destroy(bo);
+        if (fd < 0) {
+            ALOGW("gbm_bo_get_fd failed; falling back to memfd");
+            return fallback(info);
+        }
+        fcntl(fd, F_SETFD, FD_CLOEXEC);
+
+        info.stride = stride / bpp;
+        info.size = static_cast<uint64_t>(stride) * info.height;
+
+        if (hostBufferBeginCpuAccess(HostBufferBackend::Gbm, fd) != OK) {
+            ALOGW("GBM dma-buf CPU sync failed; falling back to memfd");
             close(fd);
             return fallback(info);
         }
         void* base = mmap(nullptr, info.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
         if (base == MAP_FAILED) {
-            ALOGW("dma-buf mmap(%" PRIu64 ") failed: %s; falling back to memfd",
+            ALOGW("GBM dma-buf mmap(%" PRIu64 ") failed: %s; falling back to memfd",
                   info.size, strerror(errno));
+            hostBufferEndCpuAccess(HostBufferBackend::Gbm, fd);
             close(fd);
-            hostBufferEndCpuAccess(HostBufferBackend::DmaHeap, fd);
             return fallback(info);
         }
-        // Keep the first frame deterministic, as the memfd backend does.
         memset(base, 0, info.size);
         munmap(base, info.size);
-        hostBufferEndCpuAccess(HostBufferBackend::DmaHeap, fd);
+        hostBufferEndCpuAccess(HostBufferBackend::Gbm, fd);
         return fd;
-#else
-        ALOGW("host build has no <linux/dma-heap.h>; falling back to memfd");
-        return fallback(info);
-#endif
     }
 
 private:
+    bool ensureDevice() {
+        if (mDevice != nullptr) {
+            return true;
+        }
+
+        const char* envPath = std::getenv("DROIDLET_GPU_DEVICE");
+        const char* candidates[] = {
+                envPath,
+                "/dev/dri/renderD128",
+                "/dev/dri/renderD129",
+                "/dev/dri/renderD130",
+                "/dev/dri/renderD131",
+        };
+
+        for (const char* path : candidates) {
+            if (path == nullptr || *path == '\0') {
+                continue;
+            }
+            int fd = open(path, O_RDWR | O_CLOEXEC);
+            if (fd < 0) {
+                ALOGV("GPU device %s unavailable: %s", path, strerror(errno));
+                continue;
+            }
+            gbm_device* device = gbm_create_device(fd);
+            if (device == nullptr) {
+                ALOGW("gbm_create_device(%s) failed", path);
+                close(fd);
+                continue;
+            }
+            mDevice = device;
+            mDeviceFd = fd;
+            ALOGI("host gralloc GPU backend using %s", path);
+            return true;
+        }
+
+        ALOGW("no usable GPU render node (set DROIDLET_GPU_DEVICE)");
+        return false;
+    }
+
     int fallback(HostBufferInfo& info) {
         info.backend = HostBufferBackend::Memfd;
         return mMemfd.allocate(info);
     }
 
+    gbm_device* mDevice = nullptr;
+    int mDeviceFd = -1;
+    std::mutex mLock;
     MemfdHostBufferFdAllocator mMemfd;
 };
 
@@ -339,16 +438,16 @@ std::unique_ptr<HostBufferFdAllocator> createHostBufferFdAllocator(const char* r
     if (requested == nullptr || *requested == '\0') {
         requested = env;
     }
-    // Prefer dma-heap so AHardwareBuffers can be imported as EGLImages.
-    // createHostBufferFdAllocator() falls back to memfd when the heap is
-    // unavailable.
-    const char* name = (requested != nullptr && *requested != '\0') ? requested : "dmaheap";
+    // Prefer the GPU render node; render nodes are accessible to
+    // desktop/render users.  The GBM allocator falls back to memfd when no
+    // usable GPU is available.
+    const char* name = (requested != nullptr && *requested != '\0') ? requested : "dma-buf";
 
     if (strcmp(name, "memfd") == 0) {
         return createMemfdHostBufferFdAllocator();
     }
-    if (strcmp(name, "dmaheap") == 0 || strcmp(name, "dma-buf") == 0) {
-        return std::make_unique<DmaHeapHostBufferFdAllocator>();
+    if (strcmp(name, "dma-buf") == 0) {
+        return std::make_unique<GbmHostBufferFdAllocator>();
     }
     ALOGW("host gralloc: unknown backend '%s'; using memfd", name);
     return createMemfdHostBufferFdAllocator();
@@ -762,7 +861,7 @@ status_t GrallocHostAllocator::allocate(std::string requestorName, uint32_t widt
     if (importBuffers) {
         buffer_handle_t imported = nullptr;
         status = GraphicBufferMapper::get().importBuffer(rawHandle, width, height, layerCount,
-                                                         format, usage, stride, &imported);
+                                                         format, usage, info.stride, &imported);
         native_handle_close(rawHandle);
         native_handle_delete(rawHandle);
         if (status != OK) {
@@ -773,9 +872,13 @@ status_t GrallocHostAllocator::allocate(std::string requestorName, uint32_t widt
         *outBufferHandles = rawHandle;
     }
 
-    *outStride = stride;
+    // The backend may have adjusted the stride (GBM commonly aligns it to the
+    // GPU's requirements).  Report the stride that is actually stored in the
+    // handle, otherwise GraphicBufferMapper::validateBufferSize() rejects the
+    // freshly allocated buffer.
+    *outStride = info.stride;
     ALOGV("allocated %ux%u stride=%u layers=%u format=0x%x size=%" PRIu64 " (%s)", width,
-          height, stride, layerCount, format, size, requestorName.c_str());
+          height, info.stride, layerCount, format, info.size, requestorName.c_str());
     return OK;
 }
 
