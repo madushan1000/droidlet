@@ -1,0 +1,39 @@
+From 08d4e7b9b5a72588988e933286dc7aa2f96078d6 Mon Sep 17 00:00:00 2001
+From: OpenCode Bot <opencode@example.com>
+Date: Fri, 20 Nov 2026 22:39:52 +0000
+Subject: [PATCH] binder: allow caller identity in host RPC callbacks
+
+droidlet has no binder kernel driver, so mServingStackPointer is always
+null.  Binder RPC callbacks such as RpcServer::setPerSessionRootObject
+still ask for the caller identity (Gecko does this when a new content
+process binds), and the RPC guard made checkContextIsBinderForUse()
+abort the process.  Return the identity initialised by clearCaller()
+(the current process) for host builds.
+---
+ libs/binder/IPCThreadState.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/libs/binder/IPCThreadState.cpp b/libs/binder/IPCThreadState.cpp
+index 6c4dd46..2897a8d 100644
+--- a/libs/binder/IPCThreadState.cpp
++++ b/libs/binder/IPCThreadState.cpp
+@@ -478,6 +478,16 @@ void IPCThreadState::checkContextIsBinderForUse(const char* use) const {
+         return;
+     }
+ 
++#ifdef DROIDLET_HOST_JVM
++    // droidlet has no binder kernel driver.  Binder RPC callbacks (for example
++    // RpcServer::setPerSessionRootObject) still legitimately ask for the caller
++    // identity; without a kernel transaction the stack pointer is null.  Fall
++    // back to the values initialized by clearCaller() (this process).
++    if (!mServingStackPointer) {
++        return;
++    }
++#endif
++
+     if (!mServingStackPointer || mServingStackPointerGuard->address < mServingStackPointer) {
+         LOG_ALWAYS_FATAL("In context %s, %s does not make sense (binder sp: %p, guard: %p).",
+                          mServingStackPointerGuard->context, use, mServingStackPointer,
+-- 
+2.43.0
+
