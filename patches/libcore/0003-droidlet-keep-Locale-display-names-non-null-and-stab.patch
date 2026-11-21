@@ -1,0 +1,89 @@
+From e80f26b0a5564f37d5f29d9d8805374340e18237 Mon Sep 17 00:00:00 2001
+From: OpenCode Bot <opencode@example.com>
+Date: Sat, 21 Nov 2026 15:08:27 +0000
+Subject: [PATCH] droidlet: keep Locale display names non-null and stable
+
+ICU can return null for a sparse locale dataset, but the public
+getDisplay* API promises a String.  Fall back to the language/script/
+country/variant code and cache getDisplayName() for the current default
+display locale so a comparator does not observe different values during
+one sort.  Fixes Aurora Store's locale picker crash.
+---
+ ojluni/src/main/java/java/util/Locale.java | 29 ++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 5 deletions(-)
+
+diff --git a/ojluni/src/main/java/java/util/Locale.java b/ojluni/src/main/java/java/util/Locale.java
+index dcd405f..27c0820 100644
+--- a/ojluni/src/main/java/java/util/Locale.java
++++ b/ojluni/src/main/java/java/util/Locale.java
+@@ -719,6 +719,12 @@ public final class Locale implements Cloneable, Serializable {
+     @java.io.Serial
+     static final long serialVersionUID = 9149081749638150636L;
+ 
++    // droidlet: display names are used as sort keys by apps.  Keep the result
++    // stable for a given Locale/default pair so a comparator cannot observe a
++    // different value between two calls during the same sort.
++    private transient volatile String cachedDisplayName;
++    private transient volatile Locale cachedDisplayNameLocale;
++
+     /**
+      * Enum for specifying the type defined in ISO 3166. This enum is used to
+      * retrieve the two-letter ISO3166-1 alpha-2, three-letter ISO3166-1
+@@ -2212,7 +2218,10 @@ public final class Locale implements Cloneable, Serializable {
+         if (result == null) { // TODO: do we need to do this, or does ICU do it for us?
+             result = LocaleNative.getDisplayLanguage(this, Locale.getDefault());
+         }
+-        return result;
++        // droidlet: ICU can return null for a sparse locale dataset.  The
++        // public API promises a string, and callers (Aurora Store's locale
++        // picker) call isEmpty() without a null check.
++        return result != null ? result : languageCode;
+     }
+ 
+     private static String normalizeAndValidateLanguage(String language, boolean strict) {
+@@ -2288,7 +2297,8 @@ public final class Locale implements Cloneable, Serializable {
+             result = LocaleNative.getDisplayScript(this, Locale.getDefault(Category.DISPLAY));
+         }
+ 
+-        return result;
++        // droidlet: never return null from the public display API.
++        return result != null ? result : scriptCode;
+         // END Android-changed: Use ICU.
+     }
+ 
+@@ -2376,7 +2386,8 @@ public final class Locale implements Cloneable, Serializable {
+         if (result == null) { // TODO: do we need to do this, or does ICU do it for us?
+             result = LocaleNative.getDisplayCountry(this, Locale.getDefault());
+         }
+-        return result;
++        // droidlet: never return null from the public display API.
++        return result != null ? result : countryCode;
+     }
+ 
+     private static String normalizeAndValidateRegion(String region, boolean strict) {
+@@ -2493,7 +2504,7 @@ public final class Locale implements Cloneable, Serializable {
+         // valid BCP-47 variant subtags. When that happens, toLanguageTag will not emit
+         // them. Note that we know variantCode.length() > 0 due to the isEmpty check at
+         // the beginning of this function.
+-        if (result.isEmpty()) {
++        if (result == null || result.isEmpty()) {
+             return variantCode;
+         }
+         return result;
+@@ -2559,7 +2570,15 @@ public final class Locale implements Cloneable, Serializable {
+      * @return The name of the locale appropriate to display.
+      */
+     public final String getDisplayName() {
+-        return getDisplayName(getDefault(Category.DISPLAY));
++        Locale displayLocale = getDefault(Category.DISPLAY);
++        String cached = cachedDisplayName;
++        if (cached != null && displayLocale.equals(cachedDisplayNameLocale)) {
++            return cached;
++        }
++        String result = getDisplayName(displayLocale);
++        cachedDisplayName = result;
++        cachedDisplayNameLocale = displayLocale;
++        return result;
+     }
+ 
+     // BEGIN Android-changed: Documentation and behavior of getDisplay*().

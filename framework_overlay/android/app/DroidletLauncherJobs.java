@@ -323,7 +323,16 @@ final class DroidletLauncherJobs {
         boolean userInitiated = callBoolean(record.info, "isUserInitiated", false);
         Object uris = callNoThrow(record.info, "getTriggeredContentUris");
         Object authorities = callNoThrow(record.info, "getTriggeredContentAuthorities");
-        Object network = callNoThrow(record.info, "getRequiredNetwork");
+        Object networkRequest = callNoThrow(record.info, "getRequiredNetwork");
+        Object network = null;
+        if (networkRequest != null) {
+            // JobInfo.getRequiredNetwork() returns a NetworkRequest; the
+            // JobParameters constructor expects a Network.  The host has a
+            // single local network, so a zero netId is enough for apps that
+            // call JobParameters.getNetwork().
+            network = Class.forName("android.net.Network").getConstructor(int.class)
+                    .newInstance(0);
+        }
         Object callback = jobCallback(record);
         Constructor<?> ctor = Class.forName("android.app.job.JobParameters").getConstructor(
                 Class.forName("android.os.IBinder"), String.class, int.class,

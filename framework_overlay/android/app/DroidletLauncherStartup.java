@@ -450,6 +450,17 @@ final class DroidletLauncherStartup {
         // NullPointerException on the wake lock.
         registerLocalService("power",
                 "android.os.IPowerManager", new PowerManagerHandler());
+        // PowerExemptionManager's constructor dereferences
+        // getSystemService(DeviceIdleManager).getService(); Aurora Store's
+        // battery-optimization check otherwise dies with a NullPointerException.
+        registerLocalService("deviceidle",
+                "android.os.IDeviceIdleController", new DeviceIdleControllerHandler());
+        // Compose onboarding in Aurora Store asks the domain-verification
+        // service about its own links; a missing service makes
+        // DomainVerificationManager null and the composition crash.
+        registerLocalService("domain_verification",
+                "android.content.pm.verify.domain.IDomainVerificationManager",
+                new DomainVerificationHandler());
         // Context.THERMAL_SERVICE is "thermalservice", not "thermal".
         registerLocalService("thermalservice",
                 "android.os.IThermalService", new ThermalServiceHandler());

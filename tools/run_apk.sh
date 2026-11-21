@@ -104,7 +104,8 @@ if [ ${#spoof_args[@]} -gt 0 ]; then
     DROIDLET_SIGNATURE_SPOOF=$(IFS=:; echo "${spoof_args[*]}")
 fi
 
-export PREFIX=${SCRIPT_DIR}/..
+PREFIX=$(cd "${SCRIPT_DIR}/.." && pwd)
+export PREFIX
 export ANDROID_DATA=${PREFIX}/android-data
 export LD_LIBRARY_PATH=${PREFIX}/lib/x86_64-linux-gnu
 # Choreographer's vsync path needs the SurfaceFlinger scheduler, which the

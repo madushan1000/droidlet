@@ -406,6 +406,11 @@ final class DroidletLauncherActivityServices {
                 DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
                 return entry != null ? entry.uid : -1;
             }
+            if ("canRequestPackageInstalls".equals(name)) {
+                // Aurora Store gates its installer screen on this; the host
+                // grants REQUEST_INSTALL_PACKAGES in compatibility mode.
+                return true;
+            }
             if ("getTargetSdkVersion".equals(name)) {
                 String pkg = (String) args[0];
                 DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
@@ -574,6 +579,18 @@ final class DroidletLauncherActivityServices {
                 // without a null check; the Bridge library uses it during
                 // Activity.onCreate.
                 return new ArrayList<IBinder>();
+            }
+            if ("getDeviceConfigurationInfo".equals(name)) {
+                // Aurora Store's device-property builder reads reqGlEsVersion
+                // without a null check.
+                Object info = Class.forName("android.content.pm.ConfigurationInfo")
+                        .getDeclaredConstructor().newInstance();
+                setField(info, "reqTouchScreen", 3);   // TOUCHSCREEN_FINGER
+                setField(info, "reqKeyboardType", 1);  // KEYBOARD_NOKEYS
+                setField(info, "reqNavigation", 0);    // NAVIGATION_UNDEFINED
+                setField(info, "reqInputFeatures", 0);
+                setField(info, "reqGlEsVersion", 0x00030002); // GLES 3.2
+                return info;
             }
             if ("startActivity".equals(name) || "startActivityAsUser".equals(name)) {
                 final Object intent = args[3];

@@ -5,3 +5,4 @@ agent-docs/
 prebuilts/webview/webview.apk
 prebuilts/webview/.work/
 prebuilts/microg/gmscore.apk
+__pycache__/

@@ -517,6 +517,77 @@ final class DroidletLauncherSystemServices {
         }
     }
 
+    static final class DomainVerificationHandler implements InvocationHandler {
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) {
+            if ("getDomainVerificationUserState".equals(method.getName())) {
+                String packageName = args != null && args.length > 0
+                        ? (String) args[0] : null;
+                java.util.Map<String, Integer> hosts = new java.util.LinkedHashMap<>();
+                try {
+                    DroidletPackageRegistry.Entry entry =
+                            DroidletPackageRegistry.find(packageName);
+                    if (entry != null) {
+                        for (Object activity : (List<?>) getFieldValue(
+                                entry.parsedPackage, "activities")) {
+                            for (Object filter : (List<?>) getFieldValue(
+                                    activity, "intents")) {
+                                Object authorities = getFieldValue(filter, "mDataAuthorities");
+                                if (!(authorities instanceof List)) {
+                                    continue;
+                                }
+                                for (Object authority : (List<?>) authorities) {
+                                    Object host = authority.getClass()
+                                            .getMethod("getHost").invoke(authority);
+                                    if (host instanceof String && !((String) host).isEmpty()) {
+                                        hosts.put((String) host,
+                                                android.content.pm.verify.domain
+                                                        .DomainVerificationUserState
+                                                        .DOMAIN_STATE_VERIFIED);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (hosts.isEmpty() && packageName != null) {
+                    // Some callers (Aurora Store's onboarding) take the first
+                    // entry of the map and would otherwise crash on an empty
+                    // collection.
+                    hosts.put(packageName,
+                            android.content.pm.verify.domain
+                                    .DomainVerificationUserState.DOMAIN_STATE_VERIFIED);
+                }
+                return new android.content.pm.verify.domain.DomainVerificationUserState(
+                        java.util.UUID.randomUUID(),
+                        packageName != null ? packageName : "",
+                        android.os.Process.myUserHandle(),
+                        true,
+                        hosts);
+            }
+            return defaultValue(method.getReturnType());
+        }
+    }
+
+    static final class DeviceIdleControllerHandler implements InvocationHandler {
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) {
+            String name = method.getName();
+            if ("isPowerSaveWhitelistApp".equals(name)) {
+                // The host has no doze/battery-optimization state.  Treat the
+                // app as exempt so apps do not send the user to a settings
+                // screen that droidlet does not provide.
+                return true;
+            }
+            if (name.startsWith("getSystemPowerWhitelist")
+                    || name.startsWith("getFullPowerWhitelist")) {
+                return new String[0];
+            }
+            return defaultValue(method.getReturnType());
+        }
+    }
+
     static final class PowerManagerHandler implements InvocationHandler {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) {
@@ -713,6 +784,14 @@ final class DroidletLauncherSystemServices {
                 // the host can simply create it.
                 new File((String) args[1]).mkdirs();
                 return null;
+            }
+            if ("getAllocatableBytes".equals(name)) {
+                String data = System.getenv("ANDROID_DATA");
+                File dir = data == null || data.isEmpty() ? new File("/") : new File(data);
+                long free = dir.getUsableSpace();
+                // Aurora/WorkManager asks how much it may allocate before a
+                // download; a zero answer is reported as "not enough storage".
+                return free > 0 ? free : 1024L * 1024L * 1024L;
             }
             if ("getVolumeList".equals(name) || "getVolumes".equals(name)
                     || "getDisks".equals(name) || "getVolumeRecords".equals(name)) {
