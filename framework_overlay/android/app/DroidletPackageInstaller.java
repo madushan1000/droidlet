@@ -26,8 +26,6 @@ import java.io.RandomAccessFile;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -306,10 +304,9 @@ final class DroidletPackageInstaller {
                 }
                 DroidletPackageRegistry.Entry entry =
                         DroidletPackageRegistry.installAuxiliaryApk(
-                                base.getAbsolutePath(), true);
+                                base.getAbsolutePath(), true, splitApks(record));
                 packageName = entry.packageName;
                 DroidletPackageRegistry.markInstalled(packageName);
-                copyExtraApks(record, packageName);
                 sendStatus(receiver, record.id, PackageInstaller.STATUS_SUCCESS,
                         "installed " + packageName, packageName);
                 sendPackageBroadcast(Intent.ACTION_PACKAGE_ADDED, packageName);
@@ -380,6 +377,20 @@ final class DroidletPackageInstaller {
             if (base != null) {
                 return base;
             }
+            // F-Droid writes its single APK under the package name.  Aurora
+            // prefixes every stream with the package name and the base is
+            // "<package>_base.apk", so prefer that over a config split.
+            if (record.packageName != null) {
+                File named = record.files.get(record.packageName);
+                if (named != null) {
+                    return named;
+                }
+            }
+            for (Map.Entry<String, File> entry : record.files.entrySet()) {
+                if (entry.getKey().endsWith("_base.apk")) {
+                    return entry.getValue();
+                }
+            }
             File first = null;
             for (Map.Entry<String, File> entry : record.files.entrySet()) {
                 if (first == null) {
@@ -395,25 +406,22 @@ final class DroidletPackageInstaller {
         }
     }
 
-    private static void copyExtraApks(SessionRecord record, String packageName) {
-        File installDir = new File(DroidletPackageRegistry.androidDataDir(),
-                "app/" + packageName);
+    /** Split APKs staged alongside the base APK, in session order. */
+    private static List<File> splitApks(SessionRecord record) {
+        List<File> splits = new ArrayList<>();
         synchronized (sLock) {
+            File base = baseApk(record);
             for (Map.Entry<String, File> entry : record.files.entrySet()) {
-                if (!entry.getKey().endsWith(".apk")
-                        || "base.apk".equals(entry.getKey())) {
+                if (!entry.getKey().endsWith(".apk")) {
                     continue;
                 }
-                try {
-                    Files.copy(entry.getValue().toPath(),
-                            new File(installDir, entry.getKey()).toPath(),
-                            StandardCopyOption.REPLACE_EXISTING);
-                } catch (Throwable t) {
-                    log("package installer: unable to copy split "
-                            + entry.getKey() + ": " + t);
+                if (base != null && base.equals(entry.getValue())) {
+                    continue;
                 }
+                splits.add(entry.getValue());
             }
         }
+        return splits;
     }
 
     private static ParcelFileDescriptor openWrite(SessionRecord record, String name,

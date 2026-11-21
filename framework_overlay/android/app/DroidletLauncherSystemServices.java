@@ -290,8 +290,21 @@ final class DroidletLauncherSystemServices {
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_VPN", 15));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_VALIDATED", 16));
                 add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_ROAMING", 18));
+                // NetworkRequest.Builder() adds NOT_VCN_MANAGED to every
+                // request unless the caller removes it; WorkManager's
+                // NetworkType.CONNECTED request requires it.
+                add.invoke(caps, staticInt(capsClass, "NET_CAPABILITY_NOT_VCN_MANAGED", 28));
                 Method addTransport = capsClass.getMethod("addTransportType", int.class);
                 addTransport.invoke(caps, staticInt(capsClass, "TRANSPORT_WIFI", 1));
+                // NetworkRequest.Builder() restricts the request to the calling
+                // app's uid.  A capabilities object with no uids therefore
+                // never satisfies WorkManager's NetworkType.CONNECTED request.
+                try {
+                    capsClass.getMethod("setSingleUid", int.class)
+                            .invoke(caps, android.os.Process.myUid());
+                } catch (Throwable t) {
+                    log("connectivity: unable to set network uid: " + t);
+                }
                 mCapabilities = caps;
             }
             return mCapabilities;
@@ -385,11 +398,112 @@ final class DroidletLauncherSystemServices {
                                 .invoke(callback, network(), capabilities());
                         callbackClass.getMethod("onLinkPropertiesChanged", networkClass, linkClass)
                                 .invoke(callback, network(), linkProperties());
+                        // WorkManager's shared default-network callback waits for
+                        // both onCapabilitiesChanged and onBlockedStatusChanged
+                        // before it dispatches ConstraintsMet.  Without the
+                        // blocked status it times out after 1 s and stops the
+                        // foreground worker mid-download.
+                        callbackClass.getMethod("onBlockedStatusChanged",
+                                networkClass, boolean.class)
+                                .invoke(callback, network(), false);
                     } catch (Throwable t) {
                         log("connectivity: unable to notify callback: " + t);
                     }
                 }
             });
+        }
+
+        /**
+         * Modern IConnectivityManager.requestNetwork() takes a Messenger for
+         * the callback instead of a NetworkCallback object.  AOSP's
+         * ConnectivityManager$CallbackHandler looks the callback up by the
+         * NetworkRequest in a Bundle whose keys are the simple class names.
+         */
+        private void notifyNetworkMessenger(final Object messengerObj, final Object request) {
+            if (messengerObj == null || request == null) {
+                return;
+            }
+            try {
+                Class<?> messengerClass = Class.forName("android.os.Messenger");
+                if (!messengerClass.isInstance(messengerObj)) {
+                    return;
+                }
+                // Deliver after the registration call returns.  WorkManager's
+                // shared callback installs its request->listener map only
+                // after registerDefaultNetworkCallback() returns; callbacks
+                // that arrive inside the binder call are dropped and the
+                // 1 s constraint timeout then cancels the worker.
+                new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                        new Runnable() {
+                            @Override
+                            public void run() {
+                                sendNetworkMessengerCallbacks(messengerObj, request);
+                            }
+                        }, 100);
+            } catch (Throwable t) {
+                log("connectivity: unable to notify callback messenger: " + t);
+            }
+        }
+
+        private void sendNetworkMessengerCallbacks(Object messengerObj, Object request) {
+            try {
+                Class<?> messageClass = Class.forName("android.os.Message");
+                Class<?> bundleClass = Class.forName("android.os.Bundle");
+                Class<?> parcelableClass = Class.forName("android.os.Parcelable");
+                Object network = network();
+                Object caps = capabilities();
+                Object link = linkProperties();
+                Object local = null;
+                try {
+                    local = Class.forName("android.net.LocalNetworkInfo")
+                            .getConstructor(Class.forName("android.net.Network"))
+                            .newInstance(network);
+                } catch (Throwable ignored) {
+                }
+
+                // CALLBACK_AVAILABLE (2)
+                sendCallbackMessage(messengerObj, messageClass, bundleClass,
+                        parcelableClass, 2, 0, request, network, caps, link, local);
+                // CALLBACK_CAP_CHANGED (6)
+                sendCallbackMessage(messengerObj, messageClass, bundleClass,
+                        parcelableClass, 6, 0, request, network, caps, null, null);
+                // CALLBACK_BLK_CHANGED (11); arg1 is the blocked reason (0 = none).
+                sendCallbackMessage(messengerObj, messageClass, bundleClass,
+                        parcelableClass, 11, 0, request, network, null, null, null);
+            } catch (Throwable t) {
+                log("connectivity: unable to notify callback messenger: " + t);
+            }
+        }
+
+        private void sendCallbackMessage(Object messengerObj, Class<?> messageClass,
+                Class<?> bundleClass, Class<?> parcelableClass, int what, int arg1,
+                Object request, Object network, Object caps, Object link, Object local)
+                throws Exception {
+            Object message = messageClass.getMethod("obtain").invoke(null);
+            Object data = bundleClass.getConstructor().newInstance();
+            bundleClass.getMethod("putParcelable", String.class, parcelableClass)
+                    .invoke(data, "NetworkRequest", request);
+            if (network != null) {
+                bundleClass.getMethod("putParcelable", String.class, parcelableClass)
+                        .invoke(data, "Network", network);
+            }
+            if (caps != null) {
+                bundleClass.getMethod("putParcelable", String.class, parcelableClass)
+                        .invoke(data, "NetworkCapabilities", caps);
+            }
+            if (link != null) {
+                bundleClass.getMethod("putParcelable", String.class, parcelableClass)
+                        .invoke(data, "LinkProperties", link);
+            }
+            if (local != null) {
+                bundleClass.getMethod("putParcelable", String.class, parcelableClass)
+                        .invoke(data, "LocalNetworkInfo", local);
+            }
+            messageClass.getField("what").setInt(message, what);
+            messageClass.getField("arg1").setInt(message, arg1);
+            messageClass.getMethod("setData", bundleClass).invoke(message, data);
+            Class.forName("android.os.Messenger")
+                    .getMethod("send", messageClass).invoke(messengerObj, message);
         }
 
         private Object networkRequest(Object[] args, boolean listen) {
@@ -463,7 +577,22 @@ final class DroidletLauncherSystemServices {
                 // NetworkCallback and throws "NetworkCallback was not
                 // registered" from unregisterNetworkCallback() when it is null
                 // (Glide's connectivity monitor does exactly that on onStop).
-                return networkRequest(args, "listenForNetwork".equals(name));
+                Object request = networkRequest(args, "listenForNetwork".equals(name));
+                // registerDefaultNetworkCallback() goes through requestNetwork()
+                // rather than registerNetworkCallback(), so this is also where
+                // WorkManager's constraint callback gets its initial state.
+                Object callback = firstNetworkCallback(args);
+                if (callback != null) {
+                    notifyNetworkAvailable(callback);
+                } else if (args != null) {
+                    for (Object arg : args) {
+                        if (arg instanceof android.os.Messenger) {
+                            notifyNetworkMessenger(arg, request);
+                            break;
+                        }
+                    }
+                }
+                return request;
             }
             if ("registerNetworkCallback".equals(name)
                     || "registerDefaultNetworkCallback".equals(name)) {
@@ -491,8 +620,11 @@ final class DroidletLauncherSystemServices {
                 } catch (Throwable t) {
                     log("job: schedule failed: " + t);
                 }
-                // JobScheduler.RESULT_SUCCESS
-                return 0;
+                // JobScheduler.RESULT_SUCCESS.  WorkManager's
+                // SystemJobScheduler treats <= 0 as a failed schedule,
+                // logs "Unable to schedule work ID" and duplicates the
+                // work through GreedyScheduler.
+                return 1;
             }
             if ("cancel".equals(name)) {
                 cancelJob((Integer) args[1]);

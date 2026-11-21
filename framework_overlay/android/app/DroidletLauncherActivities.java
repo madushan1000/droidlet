@@ -99,6 +99,7 @@ final class DroidletLauncherActivities {
         String action = (String) intentClass.getMethod("getAction").invoke(intent);
         String type = (String) intentClass.getMethod("getType").invoke(intent);
         String scheme = (String) intentClass.getMethod("getScheme").invoke(intent);
+        String intentPackage = (String) intentClass.getMethod("getPackage").invoke(intent);
         Object data = intentClass.getMethod("getData").invoke(intent);
         Set<?> categories = (Set<?>) intentClass.getMethod("getCategories").invoke(intent);
         Class<?> uriClass = Class.forName("android.net.Uri");
@@ -149,6 +150,10 @@ final class DroidletLauncherActivities {
 
         for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
             if (entry.parsedPackage == null) {
+                continue;
+            }
+            if (intentPackage != null && !intentPackage.isEmpty()
+                    && !intentPackage.equals(entry.packageName)) {
                 continue;
             }
             List<?> activities = (List<?>) getFieldValue(entry.parsedPackage, "activities");
@@ -236,6 +241,126 @@ final class DroidletLauncherActivities {
         }
     }
 
+    private static final String PHOENIX_ACTIVITY =
+            "com.jakewharton.processphoenix.PhoenixActivity";
+    private static final String PHOENIX_RESTART_INTENTS = "phoenix_restart_intents";
+    private static final String PHOENIX_RESTART_INTENT = "phoenix_restart_intent";
+
+    /**
+     * Process Phoenix restarts an app by starting its PhoenixActivity in a
+     * separate process, which kills the original process and starts the saved
+     * intents.  droidlet has one process per app, so launching PhoenixActivity
+     * would kill the host before it could relaunch.  Intercept it and replay
+     * the restart intents in-process after finishing the current task.
+     */
+    static boolean handleProcessPhoenix(Object intent, String className) {
+        if (intent == null || className == null
+                || (!PHOENIX_ACTIVITY.equals(className)
+                        && !"com.jakewharton.processphoenix.ProcessPhoenix".equals(className))) {
+            return false;
+        }
+        final ArrayList<Object> next = new ArrayList<>();
+        try {
+            Object list = intent.getClass()
+                    .getMethod("getParcelableArrayListExtra", String.class)
+                    .invoke(intent, PHOENIX_RESTART_INTENTS);
+            if (list instanceof List) {
+                for (Object item : (List<?>) list) {
+                    if (item != null) {
+                        next.add(item);
+                    }
+                }
+            }
+            if (next.isEmpty()) {
+                Object one = intent.getClass()
+                        .getMethod("getParcelableExtra", String.class)
+                        .invoke(intent, PHOENIX_RESTART_INTENT);
+                if (one != null) {
+                    next.add(one);
+                }
+            }
+        } catch (Throwable t) {
+            log("phoenix: unable to read restart intents: " + t);
+        }
+        if (next.isEmpty()) {
+            log("phoenix: no restart intent; ignoring " + className);
+            return true;
+        }
+        log("phoenix: relaunching in-process with " + next.size() + " intent(s)");
+        postToActivityThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    finishAllActivities(0, null);
+                    for (Object item : next) {
+                        handleStartActivity(item, null, null, 0);
+                    }
+                } catch (Throwable t) {
+                    log("phoenix: relaunch failed: " + t);
+                }
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Installed auxiliary apps have their own Application class and process
+     * state.  Running their activities inside the store process leaves the
+     * target's Application singletons null, so app-store "Open" buttons crash
+     * on the first framework callback.  Start a fresh droidlet process for the
+     * target package instead, sharing the display and environment.
+     */
+    static boolean spawnInstalledApp(String packageName, String className) {
+        if (packageName == null || className == null
+                || packageName.equals(sPackageName)
+                || !DroidletPackageRegistry.isMarkedInstalled(packageName)) {
+            return false;
+        }
+        final DroidletPackageRegistry.Entry entry =
+                DroidletPackageRegistry.find(packageName);
+        if (entry == null) {
+            return false;
+        }
+        log("startActivity: launching " + packageName + "/" + className
+                + " in a new process");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String exe = new java.io.File("/proc/self/exe").getCanonicalPath();
+                    ArrayList<String> command = new ArrayList<>();
+                    command.add(exe);
+                    command.add("--size");
+                    command.add(displayWidth() + "x" + displayHeight());
+                    command.add("--dpi");
+                    command.add(Integer.toString(displayDensityDpi()));
+                    command.add(entry.apkPath);
+                    ProcessBuilder builder = new ProcessBuilder(command);
+                    java.util.Map<String, String> env = builder.environment();
+                    env.remove("DROIDLET_START_URI");
+                    env.remove("DROIDLET_START_TYPE");
+                    env.remove("DROIDLET_INPUT_EVENTS");
+                    env.remove("DROIDLET_INPUT_SCRIPT");
+                    env.remove("DROIDLET_EXIT_AFTER_LAUNCH");
+                    env.remove("DROIDLET_EXIT_AFTER_RESUME");
+                    env.remove("DROIDLET_EXIT_AFTER_FRAME");
+                    env.remove("DROIDLET_EXIT_AFTER_SCRIPT");
+                    env.put("DROIDLET_START_COMPONENT",
+                            packageName + "/" + className);
+                    java.io.File logFile =
+                            new java.io.File(entry.dataDir, "droidlet-launch.log");
+                    builder.redirectErrorStream(true);
+                    builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile));
+                    builder.start();
+                    log("startActivity: spawned " + packageName);
+                } catch (Throwable t) {
+                    log("startActivity: spawn " + packageName + " failed: " + t);
+                }
+            }
+        }, "droidlet-launch-" + packageName).start();
+        return true;
+    }
+
     static void handleStartActivity(Object intent, Object resultTo,
             String resultWho, int requestCode) {
         try {
@@ -244,6 +369,20 @@ final class DroidletLauncherActivities {
                 return;
             }
             final String className = (String) getFieldValue(info, "name");
+            if (handleProcessPhoenix(intent, className)) {
+                return;
+            }
+            String targetPackage = (String) getFieldValue(info, "packageName");
+            Object intentCategories =
+                    intent.getClass().getMethod("getCategories").invoke(intent);
+            boolean launcherIntent = "android.intent.action.MAIN".equals(
+                    intent.getClass().getMethod("getAction").invoke(intent))
+                    && intentCategories instanceof Set
+                    && ((Set<?>) intentCategories)
+                            .contains("android.intent.category.LAUNCHER");
+            if (launcherIntent && spawnInstalledApp(targetPackage, className)) {
+                return;
+            }
             final int flags = (Integer) intent.getClass().getMethod("getFlags").invoke(intent);
             final int launchMode = (Integer) getFieldValue(info, "launchMode");
             final int singleTopFlag = staticInt(

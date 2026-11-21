@@ -118,6 +118,15 @@ final class DroidletPackageRegistry {
         return new File(installDir, "droidlet-installed");
     }
 
+    /** True for an auxiliary package installed through PackageInstaller. */
+    static boolean isMarkedInstalled(String packageName) {
+        Entry entry = find(packageName);
+        if (entry == null || entry.primary) {
+            return false;
+        }
+        return installedMarker(new File(androidDataDir(), "app/" + packageName)).isFile();
+    }
+
     static void markInstalled(String packageName) {
         String androidData = System.getenv("ANDROID_DATA");
         if (androidData == null || androidData.isEmpty()) {
@@ -213,6 +222,16 @@ final class DroidletPackageRegistry {
     }
 
     static Entry installAuxiliaryApk(String apkPath, boolean replace) throws Exception {
+        return installAuxiliaryApk(apkPath, replace, java.util.Collections.<File>emptyList());
+    }
+
+    /**
+     * Install a base APK, optionally with split APKs.  The splits are copied
+     * next to base.apk and the package is re-parsed as a cluster, which is
+     * what PackageParser expects for bundle-style packages.
+     */
+    static Entry installAuxiliaryApk(String apkPath, boolean replace,
+            List<File> splitApks) throws Exception {
         File sourceApk = new File(apkPath);
         if (!sourceApk.isFile()) {
             throw new IllegalArgumentException("no such APK: " + apkPath);
@@ -250,8 +269,34 @@ final class DroidletPackageRegistry {
             Files.copy(sourceApk.toPath(), installedApk.toPath(),
                     StandardCopyOption.REPLACE_EXISTING);
         }
+        if (!splitApks.isEmpty()) {
+            for (File split : splitApks) {
+                if (split == null || !split.isFile()
+                        || "base.apk".equals(split.getName())) {
+                    continue;
+                }
+                Files.copy(split.toPath(),
+                        new File(installDir, split.getName()).toPath(),
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+            // Re-parse from the install directory so parseClusterPackage sees
+            // base.apk and every split together.
+            parsed = parsePackageWithPackageParser(installedApk.getAbsolutePath());
+            Object appInfo = getFieldValue(parsed, "applicationInfo");
+            if (appInfo != null) {
+                setField(appInfo, "packageName", packageName);
+            }
+        }
 
-        String nativeLibraryDir = extractNativeLibraries(installDir, sourceApk);
+        List<File> nativeApks = new ArrayList<>();
+        nativeApks.add(installedApk);
+        for (File split : splitApks) {
+            if (split != null && split.isFile() && !"base.apk".equals(split.getName())) {
+                nativeApks.add(new File(installDir, split.getName()));
+            }
+        }
+        String nativeLibraryDir = extractNativeLibraries(installDir,
+                nativeApks.toArray(new File[0]));
         String dataDir = new File(androidData, "data/" + packageName).getAbsolutePath();
         mkdirs(new File(dataDir));
         mkdirs(new File(dataDir, "cache"));

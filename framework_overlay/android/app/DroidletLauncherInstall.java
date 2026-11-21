@@ -52,13 +52,72 @@ final class DroidletLauncherInstall {
         return name;
     }
 
+    static boolean hasSplitApks(File dir) {
+        if (dir == null) {
+            return false;
+        }
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return false;
+        }
+        boolean base = false;
+        int apkCount = 0;
+        for (File file : files) {
+            if (file.isFile() && file.getName().endsWith(".apk")) {
+                apkCount++;
+                if ("base.apk".equals(file.getName())) {
+                    base = true;
+                }
+            }
+        }
+        return base && apkCount > 1;
+    }
+
+    /** Split code paths recorded by parseClusterPackage for a parsed package. */
+    static String[] splitCodePaths(Object parsed) {
+        if (parsed == null) {
+            return new String[0];
+        }
+        try {
+            Object paths = getFieldValue(parsed, "splitCodePaths");
+            if (paths instanceof String[]) {
+                return (String[]) paths;
+            }
+        } catch (Throwable t) {
+            log("unable to read split code paths: " + t);
+        }
+        return new String[0];
+    }
+
     static Object parsePackageWithPackageParser(String apkPath) throws Exception {
         try {
             Class<?> parserClass = Class.forName("android.content.pm.PackageParser");
             Object parser = parserClass.getDeclaredConstructor().newInstance();
-            Method parse = parserClass.getMethod(
-                    "parseMonolithicPackage", File.class, int.class);
-            Object pkg = parse.invoke(parser, new File(apkPath), 0 /* flags */);
+            File source = new File(apkPath);
+            File dir = source.isDirectory() ? source : source.getParentFile();
+            boolean cluster = source.isDirectory()
+                    || ("base.apk".equals(source.getName()) && hasSplitApks(dir));
+            Method parse;
+            if (cluster) {
+                parse = parserClass.getDeclaredMethod(
+                        "parseClusterPackage", File.class, int.class);
+                parse.setAccessible(true);
+            } else {
+                parse = parserClass.getMethod(
+                        "parseMonolithicPackage", File.class, int.class);
+            }
+            Object pkg = parse.invoke(parser, cluster ? dir : source, 0 /* flags */);
+            if (cluster) {
+                try {
+                    Object splitPaths = getFieldValue(pkg, "splitCodePaths");
+                    Class<?> pkgClass =
+                            Class.forName("android.content.pm.PackageParser$Package");
+                    pkgClass.getMethod("setApplicationInfoSplitCodePaths",
+                            String[].class).invoke(pkg, splitPaths);
+                } catch (Throwable t) {
+                    log("unable to attach split code paths: " + t);
+                }
+            }
             // PackageParser only records signatures in a separate pass.  Without
             // it PackageInfo.signingInfo is null and apps that read it (ACRA in
             // NewPipe, F-Droid's own update check) crash or report "no
@@ -347,6 +406,22 @@ final class DroidletLauncherInstall {
             Files.copy(sourceApk.toPath(), installedApk.toPath(),
                     StandardCopyOption.REPLACE_EXISTING);
         }
+        boolean copiedSplit = false;
+        for (String path : splitCodePaths(sParsedPackage)) {
+            File split = new File(path);
+            File target = new File(installDir, split.getName());
+            if (!split.isFile() || split.getCanonicalFile().equals(target.getCanonicalFile())) {
+                continue;
+            }
+            Files.copy(split.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING);
+            copiedSplit = true;
+        }
+        if (copiedSplit) {
+            // Point splitSourceDirs at the installed copies rather than the
+            // caller's staging directory.
+            sParsedPackage = parsePackageWithPackageParser(installedApk.getAbsolutePath());
+        }
         sApkPath = installedApk.getAbsolutePath();
         File nativeLibDir = new File(installDir, "lib/x86_64");
         if ((sServiceComponent != null || sServicePrewarm) && nativeLibDir.isDirectory()) {
@@ -355,7 +430,13 @@ final class DroidletLauncherInstall {
             // mapped; the child only needs the same paths.
             sNativeLibraryDir = nativeLibDir.getAbsolutePath();
         } else {
-            sNativeLibraryDir = extractNativeLibraries(installDir, sourceApk);
+            List<File> nativeApks = new java.util.ArrayList<>();
+            nativeApks.add(installedApk);
+            for (String path : splitCodePaths(sParsedPackage)) {
+                nativeApks.add(new File(path));
+            }
+            sNativeLibraryDir = extractNativeLibraries(installDir,
+                    nativeApks.toArray(new File[0]));
         }
 
         if (sDataDir == null || sDataDir.isEmpty()) {
@@ -464,28 +545,34 @@ final class DroidletLauncherInstall {
         sClassName = info.mainActivity;
     }
 
-    static String extractNativeLibraries(File installDir, File apk) {
+    static String extractNativeLibraries(File installDir, File... apks) {
         String abi = "x86_64";
         String prefix = "lib/" + abi + "/";
         File libDir = new File(installDir, "lib/" + abi);
         deleteRecursively(libDir);
         mkdirs(libDir);
 
-        try (ZipFile zip = new ZipFile(apk)) {
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                String name = entry.getName();
-                if (entry.isDirectory() || !name.startsWith(prefix) || !name.endsWith(".so")) {
-                    continue;
-                }
-                File target = new File(libDir, name.substring(prefix.length()));
-                try (InputStream in = zip.getInputStream(entry)) {
-                    Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                }
+        for (File apk : apks) {
+            if (apk == null || !apk.isFile()) {
+                continue;
             }
-        } catch (Throwable t) {
-            log("unable to extract native libraries from " + apk + ": " + t);
+            try (ZipFile zip = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> entries = zip.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry entry = entries.nextElement();
+                    String name = entry.getName();
+                    if (entry.isDirectory() || !name.startsWith(prefix)
+                            || !name.endsWith(".so")) {
+                        continue;
+                    }
+                    File target = new File(libDir, name.substring(prefix.length()));
+                    try (InputStream in = zip.getInputStream(entry)) {
+                        Files.copy(in, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                    }
+                }
+            } catch (Throwable t) {
+                log("unable to extract native libraries from " + apk + ": " + t);
+            }
         }
         return libDir.getAbsolutePath();
     }

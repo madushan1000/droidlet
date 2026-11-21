@@ -137,11 +137,33 @@ python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --name ServiceApp \
   || echo "warning: failed to build ServiceApp" >&2
 
+echo "== testapp: SplitApp"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/split-app" --output "$OUT" \
+  --name SplitApp \
+  || echo "warning: failed to build SplitApp" >&2
+
+echo "== testapp: SplitAppFeature"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/split-app-feature" --output "$OUT" \
+  --name SplitAppFeature --split feature \
+  || echo "warning: failed to build SplitAppFeature" >&2
+
+echo "== testapp: PhoenixApp"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/phoenix-app" --output "$OUT" \
+  --name PhoenixApp \
+  || echo "warning: failed to build PhoenixApp" >&2
+
 echo "== testapp: PackageInstallerApp"
 INSTALLER_ASSETS="$OUT/package-installer-assets"
 mkdir -p "$INSTALLER_ASSETS"
 if [ -f "$OUT/HelloActivity.apk" ]; then
   cp "$OUT/HelloActivity.apk" "$INSTALLER_ASSETS/HelloActivity.apk"
+fi
+if [ -f "$OUT/SplitApp.apk" ] && [ -f "$OUT/SplitAppFeature.apk" ]; then
+  cp "$OUT/SplitApp.apk" "$INSTALLER_ASSETS/SplitApp.apk"
+  cp "$OUT/SplitAppFeature.apk" "$INSTALLER_ASSETS/SplitAppFeature.apk"
 fi
 python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --sample "$DROIDLET_ROOT/testapps/package-installer-app" --output "$OUT" \

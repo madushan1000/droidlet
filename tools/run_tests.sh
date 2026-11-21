@@ -371,11 +371,11 @@ else
     run_bounded app-alarms-jobs --no-screenshot
   for expected in \
       "AlarmJobApp: alarm scheduled" \
-      "AlarmJobApp: job scheduled result=0" \
+      "AlarmJobApp: job scheduled result=1" \
       "AlarmJobApp: job started id=1" \
       "AlarmJobApp: job finished id=1" \
       "AlarmJobApp: activity finished; alarm remains" \
-      "AlarmJobApp: idle job scheduled result=0" \
+      "AlarmJobApp: idle job scheduled result=1" \
       "AlarmJobApp: job started id=2" \
       "AlarmJobApp: job finished id=2" \
       "AlarmJobApp: job started id=3" \
@@ -399,8 +399,11 @@ if [ ! -f "$APK_DIR/PackageInstallerApp.apk" ]; then
   fail "missing $APK_DIR/PackageInstallerApp.apk (run without --skip-build)"
 else
   INSTALLED_PKG=com.example.android.helloactivity
+  SPLIT_PKG=com.example.droidlet.splitapp
   rm -rf "$INSTALL_DIR/android-data/app/$INSTALLED_PKG" \
-         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG"
+         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG" \
+         "$INSTALL_DIR/android-data/app/$SPLIT_PKG" \
+         "$INSTALL_DIR/android-data/data/$SPLIT_PKG"
   DROIDLET_APK="$APK_DIR/PackageInstallerApp.apk" \
     run_bounded app-package-installer --no-screenshot
   for expected in \
@@ -409,7 +412,11 @@ else
       "PackageInstallerApp: status=0" \
       "PackageInstallerApp: installed package visible" \
       "package installer: committed session" \
-      "package=com.example.android.helloactivity"; do
+      "package=com.example.android.helloactivity" \
+      "PackageInstallerApp: status package $SPLIT_PKG splits=[feature]" \
+      "splitSourceDirs=1" \
+      "PackageInstallerApp: launch intent package=$SPLIT_PKG class=$SPLIT_PKG.MainActivity" \
+      "package=com.example.droidlet.splitapp"; do
     if ! grep -qF "$expected" "$RUN_LOG"; then
       fail "app package installer: missing \"$expected\""
     fi
@@ -417,8 +424,46 @@ else
   if [ ! -f "$INSTALL_DIR/android-data/app/$INSTALLED_PKG/base.apk" ]; then
     fail "app package installer: APK was not installed"
   fi
+  if [ ! -f "$INSTALL_DIR/android-data/app/$SPLIT_PKG/base.apk" ] \
+      || [ ! -f "$INSTALL_DIR/android-data/app/$SPLIT_PKG/${SPLIT_PKG}_SplitAppFeature.apk" ]; then
+    fail "app package installer: split APKs were not installed"
+  fi
+  # A fresh process must restore the split package from the marker and load
+  # the feature class through the split-aware classpath.
+  DROIDLET_APK= run_bounded app-split-launch --no-screenshot "$SPLIT_PKG"
+  for expected in \
+      "installed $SPLIT_PKG" \
+      "SplitApp: feature loaded"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app split launch: missing \"$expected\""
+    fi
+  done
   rm -rf "$INSTALL_DIR/android-data/app/$INSTALLED_PKG" \
-         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG"
+         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG" \
+         "$INSTALL_DIR/android-data/app/$SPLIT_PKG" \
+         "$INSTALL_DIR/android-data/data/$SPLIT_PKG"
+fi
+
+# Process Phoenix restarts an app through PhoenixActivity; droidlet intercepts
+# it and replays the saved intent instead of killing the single app process.
+echo "== app process phoenix"
+if [ ! -f "$APK_DIR/PhoenixApp.apk" ]; then
+  fail "missing $APK_DIR/PhoenixApp.apk (run without --skip-build)"
+else
+  DROIDLET_APK="$APK_DIR/PhoenixApp.apk" \
+    run_bounded app-process-phoenix --no-screenshot
+  for expected in \
+      "PhoenixApp: requesting rebirth" \
+      "phoenix: relaunching in-process with 1 intent(s)" \
+      "PhoenixApp: relaunched" \
+      "task stack empty; exiting"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app process phoenix: missing \"$expected\""
+    fi
+  done
+  if grep -q "PhoenixActivity ran" "$RUN_LOG"; then
+    fail "app process phoenix: PhoenixActivity was not intercepted"
+  fi
 fi
 
 # Toast text is drawn as an in-window overlay (the host has no SystemUI).
@@ -545,6 +590,9 @@ else
       "NetworkApp: ConnectivityManager created=true" \
       "NetworkApp: default callback registered" \
       "NetworkApp: callback request registered" \
+      "NetworkApp: workmanager request satisfied=true" \
+      "NetworkApp: default onCapabilitiesChanged" \
+      "NetworkApp: default onBlockedStatusChanged false" \
       "NetworkApp: callbacks unregistered" \
       "task stack empty; exiting"; do
     if ! grep -qF "$expected" "$RUN_LOG"; then

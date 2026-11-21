@@ -120,6 +120,8 @@ def main():
                         help="additional jar to compile against and dex into the APK")
     parser.add_argument("--no-crunch", action="store_true",
                         help="pass --no-crunch to aapt2 compile")
+    parser.add_argument("--split", metavar="NAME",
+                        help="build a split APK with this split name (no launcher check)")
     parser.add_argument("--keystore", default=os.path.expanduser("~/.android/debug.keystore"))
     parser.add_argument("--keystore-pass", default="android")
     parser.add_argument("--key-alias", default="androiddebugkey")
@@ -269,7 +271,9 @@ def main():
                                  capture_output=True, text=True)
         launchable = [line for line in badging.stdout.splitlines()
                       if line.startswith("launchable-activity")]
-        if not launchable:
+        if args.split:
+            print(f"built split {args.split}: {final}")
+        elif not launchable:
             print(f"warning: {apk_name} has no MAIN/LAUNCHER activity", file=sys.stderr)
         else:
             print(f"built {final}")

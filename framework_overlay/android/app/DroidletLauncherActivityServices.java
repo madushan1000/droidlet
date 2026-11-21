@@ -472,6 +472,14 @@ final class DroidletLauncherActivityServices {
                 explicitPkg = componentField(component, "getPackageName");
                 explicitClass = componentField(component, "getClassName");
             }
+            if (explicitPkg == null) {
+                // getLaunchIntentForPackage() and some app-store Open buttons
+                // set a package but no component.
+                Object packageName = intent.getClass().getMethod("getPackage").invoke(intent);
+                if (packageName instanceof String && !((String) packageName).isEmpty()) {
+                    explicitPkg = (String) packageName;
+                }
+            }
 
             for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
                 if (entry.parsedPackage == null) {

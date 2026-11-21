@@ -34,6 +34,17 @@ public class MainActivity extends Activity {
                 public void onLost(Network network) {
                     Log.i(TAG, "default onLost " + network);
                 }
+
+                @Override
+                public void onCapabilitiesChanged(Network network,
+                        NetworkCapabilities capabilities) {
+                    Log.i(TAG, "default onCapabilitiesChanged " + capabilities);
+                }
+
+                @Override
+                public void onBlockedStatusChanged(Network network, boolean blocked) {
+                    Log.i(TAG, "default onBlockedStatusChanged " + blocked);
+                }
             };
 
     private final ConnectivityManager.NetworkCallback mRequested =
@@ -65,11 +76,32 @@ public class MainActivity extends Activity {
             cm.registerNetworkCallback(request, mRequested);
             Log.i(TAG, "callback request registered");
 
+            // WorkManager's NetworkType.CONNECTED request adds the caller's
+            // uid and NET_CAPABILITY_NOT_VCN_MANAGED; the capabilities shim
+            // must satisfy it or constrained work is cancelled after 1 s.
+            NetworkRequest wmRequest = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    .build();
+            NetworkCapabilities activeCaps = cm.getNetworkCapabilities(cm.getActiveNetwork());
+            Log.i(TAG, "workmanager request satisfied="
+                    + wmRequest.canBeSatisfiedBy(activeCaps));
+
             // This is the call that needs a non-null NetworkRequest from the
             // shim's requestNetwork()/listenForNetwork().
             cm.unregisterNetworkCallback(mRequested);
-            cm.unregisterNetworkCallback(mDefault);
-            Log.i(TAG, "callbacks unregistered");
+            // Keep the default callback registered briefly: WorkManager's
+            // shared tracker (and AOSP's CallbackHandler) delivers the
+            // capabilities/blocked state through a Messenger asynchronously.
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    cm.unregisterNetworkCallback(mDefault);
+                    Log.i(TAG, "callbacks unregistered");
+                }
+            }, 1000);
         } catch (Throwable t) {
             Log.e(TAG, "connectivity callbacks failed", t);
         }
@@ -79,6 +111,6 @@ public class MainActivity extends Activity {
             public void run() {
                 finish();
             }
-        }, 300);
+        }, 1500);
     }
 }
