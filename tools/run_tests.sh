@@ -237,6 +237,22 @@ else
   fi
 fi
 
+# Launch the already-installed ServiceApp by package id, with no APK path.
+echo "== app launch by package"
+if [ ! -f "$INSTALL_DIR/android-data/app/com.example.droidlet.serviceapp/base.apk" ]; then
+  fail "app launch by package: ServiceApp is not installed"
+else
+  run_bounded app-launch-package --no-screenshot com.example.droidlet.serviceapp
+  for expected in \
+      "installed com.example.droidlet.serviceapp" \
+      "ServiceApp: add=5" \
+      "task stack empty; exiting"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app launch by package: missing \"$expected\""
+    fi
+  done
+fi
+
 # Same-app android:process service over binder RPC on a nameless Unix socket
 # pair.  The child host must exit with the parent; kill any survivor.
 echo "== app service process"
@@ -374,6 +390,35 @@ fi
 if pgrep -x droidlet >/dev/null; then
   fail "app alarms/jobs: leftover droidlet process"
   pkill -9 -x droidlet || true
+fi
+
+# PackageInstaller session: stage and commit a real APK, then verify the
+# installed package is visible to PackageManager.
+echo "== app package installer"
+if [ ! -f "$APK_DIR/PackageInstallerApp.apk" ]; then
+  fail "missing $APK_DIR/PackageInstallerApp.apk (run without --skip-build)"
+else
+  INSTALLED_PKG=com.example.android.helloactivity
+  rm -rf "$INSTALL_DIR/android-data/app/$INSTALLED_PKG" \
+         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG"
+  DROIDLET_APK="$APK_DIR/PackageInstallerApp.apk" \
+    run_bounded app-package-installer --no-screenshot
+  for expected in \
+      "package installer: created session" \
+      "PackageInstallerApp: committed" \
+      "PackageInstallerApp: status=0" \
+      "PackageInstallerApp: installed package visible" \
+      "package installer: committed session" \
+      "package=com.example.android.helloactivity"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app package installer: missing \"$expected\""
+    fi
+  done
+  if [ ! -f "$INSTALL_DIR/android-data/app/$INSTALLED_PKG/base.apk" ]; then
+    fail "app package installer: APK was not installed"
+  fi
+  rm -rf "$INSTALL_DIR/android-data/app/$INSTALLED_PKG" \
+         "$INSTALL_DIR/android-data/data/$INSTALLED_PKG"
 fi
 
 # Toast text is drawn as an in-window overlay (the host has no SystemUI).

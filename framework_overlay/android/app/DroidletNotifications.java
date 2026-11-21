@@ -275,6 +275,7 @@ final class DroidletNotifications {
                     "--dest", "org.freedesktop.Notifications",
                     "--object-path", "/org/freedesktop/Notifications",
                     "--method", "org.freedesktop.Notifications.Notify",
+                    "--",
                     variantString(appName),
                     Integer.toString(replaces),
                     variantString("dialog-information"),

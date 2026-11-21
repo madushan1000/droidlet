@@ -137,6 +137,17 @@ python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --name ServiceApp \
   || echo "warning: failed to build ServiceApp" >&2
 
+echo "== testapp: PackageInstallerApp"
+INSTALLER_ASSETS="$OUT/package-installer-assets"
+mkdir -p "$INSTALLER_ASSETS"
+if [ -f "$OUT/HelloActivity.apk" ]; then
+  cp "$OUT/HelloActivity.apk" "$INSTALLER_ASSETS/HelloActivity.apk"
+fi
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/package-installer-app" --output "$OUT" \
+  --name PackageInstallerApp --assets "$INSTALLER_ASSETS" \
+  || echo "warning: failed to build PackageInstallerApp" >&2
+
 echo "== testapp: ServiceProcessApp"
 python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --sample "$DROIDLET_ROOT/testapps/service-process-app" --output "$OUT" \

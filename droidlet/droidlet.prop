@@ -45,3 +45,7 @@ ro.dalvik.vm.native.bridge=0
 dalvik.vm.heapstartsize=8m
 dalvik.vm.heapgrowthlimit=256m
 dalvik.vm.heapsize=512m
+
+# PackageInstaller uses a ParcelFileDescriptor for session writes when this is
+# true.  The host installer returns a regular fd, not a FileBridge socket.
+fw.revocable_fd=true

@@ -850,19 +850,12 @@ public final class DroidletLauncher {
 
 
     /*
-     * The host has no package installer service.  Returning a non-null proxy
-     * keeps PackageInstaller's null check happy and lets apps that only read
-     * session state initialise; real installs are not supported yet.
+     * In-process PackageInstaller service.  Sessions stage APKs under the app
+     * data directory and commits install them through DroidletPackageRegistry.
      */
     static Object packageInstaller() {
         if (sPackageInstaller == null) {
-            try {
-                Class<?> iface = Class.forName("android.content.pm.IPackageInstaller");
-                sPackageInstaller = Proxy.newProxyInstance(iface.getClassLoader(),
-                        new Class<?>[] {iface}, new PackageInstallerHandler());
-            } catch (Throwable t) {
-                log("unable to create PackageInstaller: " + t);
-            }
+            sPackageInstaller = DroidletPackageInstaller.service();
         }
         return sPackageInstaller;
     }

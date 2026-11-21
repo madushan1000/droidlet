@@ -103,6 +103,98 @@ final class DroidletPackageRegistry {
                 t.printStackTrace(System.err);
             }
         }
+        installPersistedPackages();
+    }
+
+    static String androidDataDir() {
+        String androidData = System.getenv("ANDROID_DATA");
+        if (androidData == null || androidData.isEmpty()) {
+            androidData = "/tmp/droidlet-data";
+        }
+        return androidData;
+    }
+
+    private static File installedMarker(File installDir) {
+        return new File(installDir, "droidlet-installed");
+    }
+
+    static void markInstalled(String packageName) {
+        String androidData = System.getenv("ANDROID_DATA");
+        if (androidData == null || androidData.isEmpty()) {
+            androidData = "/tmp/droidlet-data";
+        }
+        File installDir = new File(androidData, "app/" + packageName);
+        mkdirs(installDir);
+        try {
+            if (!installedMarker(installDir).isFile()) {
+                installedMarker(installDir).createNewFile();
+            }
+        } catch (Throwable t) {
+            log("unable to mark " + packageName + " installed: " + t);
+        }
+    }
+
+    static void installPersistedPackages() {
+        String androidData = System.getenv("ANDROID_DATA");
+        if (androidData == null || androidData.isEmpty()) {
+            androidData = "/tmp/droidlet-data";
+        }
+        File appRoot = new File(androidData, "app");
+        File[] dirs = appRoot.listFiles();
+        if (dirs == null) {
+            return;
+        }
+        for (File dir : dirs) {
+            if (!dir.isDirectory() || !installedMarker(dir).isFile()) {
+                continue;
+            }
+            File apk = new File(dir, "base.apk");
+            String packageName = dir.getName();
+            if (!apk.isFile() || packageName.equals(sPackageName)
+                    || sEntries.containsKey(packageName)) {
+                continue;
+            }
+            try {
+                installAuxiliaryApk(apk.getAbsolutePath());
+                log("restored installed package " + packageName);
+            } catch (Throwable t) {
+                log("unable to restore installed package " + packageName + ": " + t);
+            }
+        }
+    }
+
+    static boolean removePackage(String packageName, boolean keepData) {
+        Entry entry;
+        synchronized (sEntries) {
+            entry = sEntries.get(packageName);
+            if (entry == null || entry.primary) {
+                return false;
+            }
+            sEntries.remove(packageName);
+        }
+        String androidData = System.getenv("ANDROID_DATA");
+        if (androidData == null || androidData.isEmpty()) {
+            androidData = "/tmp/droidlet-data";
+        }
+        deleteRecursively(new File(androidData, "app/" + packageName));
+        if (!keepData) {
+            deleteRecursively(new File(androidData, "data/" + packageName));
+        }
+        log("uninstalled package " + packageName);
+        return true;
+    }
+
+    static void deleteRecursively(File file) {
+        if (file == null || !file.exists()) {
+            return;
+        }
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                deleteRecursively(child);
+            }
+        }
+        file.delete();
     }
 
     private static void addList(ArrayList<String> paths, String value) {
@@ -117,6 +209,10 @@ final class DroidletPackageRegistry {
     }
 
     static Entry installAuxiliaryApk(String apkPath) throws Exception {
+        return installAuxiliaryApk(apkPath, false);
+    }
+
+    static Entry installAuxiliaryApk(String apkPath, boolean replace) throws Exception {
         File sourceApk = new File(apkPath);
         if (!sourceApk.isFile()) {
             throw new IllegalArgumentException("no such APK: " + apkPath);
@@ -127,9 +223,19 @@ final class DroidletPackageRegistry {
             throw new IllegalArgumentException("APK does not declare a package: " + apkPath);
         }
         Entry existing = sEntries.get(packageName);
-        if (existing != null) {
+        if (existing != null && !replace) {
             log("auxiliary package already installed: " + packageName);
             return existing;
+        }
+        if (existing != null && existing.primary) {
+            throw new IllegalArgumentException(
+                    "cannot replace primary package " + packageName);
+        }
+        if (existing != null) {
+            synchronized (sEntries) {
+                sEntries.remove(packageName);
+            }
+            deleteRecursively(new File(new File(androidDataDir(), "app"), packageName));
         }
 
         String androidData = System.getenv("ANDROID_DATA");

@@ -44,70 +44,107 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-# Resolve the APK path.  Relative paths are accepted both from the directory
-# where the command was typed and from inst/bin (the historical working
-# directory), so both of these work from the repository root:
-#   inst/bin/run_apk.sh droidlet_test_apks/App.apk
-#   inst/bin/run_apk.sh ../droidlet_test_apks/App.apk
-apk_index=-1
+# Resolve the app argument.  A *.apk argument is tried as an APK path first,
+# then as an installed package id.  Any other argument is an installed package
+# id resolved under $ANDROID_DATA/app/<id>/base.apk.
+PREFIX=$(cd "${SCRIPT_DIR}/.." && pwd)
+ANDROID_DATA=${PREFIX}/android-data
+app_index=-1
 for i in "${!launcher_args[@]}"; do
     case "${launcher_args[$i]}" in
         *.apk)
-            apk_index=$i
+            app_index=$i
             break
             ;;
     esac
 done
-if [ "$apk_index" -ge 0 ]; then
-    apk=${launcher_args[$apk_index]}
-    case "$apk" in
-        /*)
-            resolved=$apk
-            if [ ! -f "$resolved" ]; then
-                echo "error: APK not found: $apk" >&2
-                exit 2
-            fi
-            ;;
-        *)
-            resolve_apk() {
-                local candidate=$1
-                printf '%s/%s\n' \
-                    "$(cd "$2" && cd "$(dirname "$candidate")" 2>/dev/null && pwd)" \
-                    "$(basename "$candidate")"
-            }
-            resolved=
-            if [ -f "$INVOCATION_DIR/$apk" ]; then
-                resolved=$(resolve_apk "$apk" "$INVOCATION_DIR")
-            elif [ -f "$SCRIPT_DIR/$apk" ]; then
-                resolved=$(resolve_apk "$apk" "$SCRIPT_DIR")
-            else
-                # Be forgiving about a leading ../ that overshoots the
-                # checkout (the historical wrapper ran from inst/bin).
-                # Try the same relative path with leading ../ removed from
-                # the invocation directory and the repository root.
-                stripped=$apk
-                while [[ "$stripped" == ../* ]]; do
-                    stripped=${stripped#../}
-                    if [ -f "$INVOCATION_DIR/$stripped" ]; then
-                        resolved=$(resolve_apk "$stripped" "$INVOCATION_DIR")
-                        break
-                    fi
-                    if [ -f "$SCRIPT_DIR/../../$stripped" ]; then
-                        resolved=$(resolve_apk "$stripped" "$SCRIPT_DIR/../..")
-                        break
-                    fi
-                done
-            fi
-            if [ -z "$resolved" ] || [ ! -f "$resolved" ]; then
-                echo "error: APK not found: $apk" >&2
-                echo "  tried: $INVOCATION_DIR/$apk" >&2
-                echo "  tried: $SCRIPT_DIR/$apk" >&2
-                exit 2
-            fi
-            launcher_args[$apk_index]=$resolved
-            ;;
-    esac
+if [ "$app_index" -lt 0 ]; then
+    # No .apk argument: find the last non-option argument that resolves to an
+    # installed package.
+    for ((i=${#launcher_args[@]}-1; i>=0; i--)); do
+        candidate=${launcher_args[$i]}
+        case "$candidate" in
+            ""|-*) continue ;;
+        esac
+        if [ -f "$ANDROID_DATA/app/$candidate/base.apk" ]; then
+            app_index=$i
+            break
+        fi
+    done
+    if [ "$app_index" -lt 0 ]; then
+        echo "error: no APK or installed package found in arguments" >&2
+        exit 2
+    fi
 fi
+app_arg=${launcher_args[$app_index]}
+case "$app_arg" in
+    *.apk)
+        resolve_apk() {
+            local candidate=$1
+            printf '%s/%s\n' \
+                "$(cd "$2" && cd "$(dirname "$candidate")" 2>/dev/null && pwd)" \
+                "$(basename "$candidate")"
+        }
+        resolved=
+        if [ -f "$app_arg" ]; then
+            resolved=$(resolve_apk "$app_arg" "$INVOCATION_DIR")
+        elif [ -f "$INVOCATION_DIR/$app_arg" ]; then
+            resolved=$(resolve_apk "$app_arg" "$INVOCATION_DIR")
+        elif [ -f "$SCRIPT_DIR/$app_arg" ]; then
+            resolved=$(resolve_apk "$app_arg" "$SCRIPT_DIR")
+        else
+            # Be forgiving about a leading ../ that overshoots the checkout
+            # (the historical wrapper ran from inst/bin).
+            stripped=$app_arg
+            while [[ "$stripped" == ../* ]]; do
+                stripped=${stripped#../}
+                if [ -f "$INVOCATION_DIR/$stripped" ]; then
+                    resolved=$(resolve_apk "$stripped" "$INVOCATION_DIR")
+                    break
+                fi
+                if [ -f "$SCRIPT_DIR/../../$stripped" ]; then
+                    resolved=$(resolve_apk "$stripped" "$SCRIPT_DIR/../..")
+                    break
+                fi
+            done
+        fi
+        if [ -n "$resolved" ] && [ -f "$resolved" ]; then
+            launcher_args[$app_index]=$resolved
+        else
+            case "$app_arg" in
+                */*|..*|"")
+                    package_path=
+                    ;;
+                *)
+                    package_path="$ANDROID_DATA/app/$app_arg/base.apk"
+                    ;;
+            esac
+            if [ -n "$package_path" ] && [ -f "$package_path" ]; then
+                launcher_args[$app_index]=$package_path
+            else
+                echo "error: APK not found and package not installed: $app_arg" >&2
+                echo "  tried: $INVOCATION_DIR/$app_arg" >&2
+                echo "  tried: $SCRIPT_DIR/$app_arg" >&2
+                exit 2
+            fi
+        fi
+        ;;
+    *)
+        case "$app_arg" in
+            */*|..*|"")
+                echo "error: invalid package id: $app_arg" >&2
+                exit 2
+                ;;
+        esac
+        package_path="$ANDROID_DATA/app/$app_arg/base.apk"
+        if [ ! -f "$package_path" ]; then
+            echo "error: package not installed: $app_arg" >&2
+            echo "  tried: $package_path" >&2
+            exit 2
+        fi
+        launcher_args[$app_index]=$package_path
+        ;;
+esac
 set -- "${launcher_args[@]}"
 if [ ${#spoof_args[@]} -gt 0 ]; then
     DROIDLET_SIGNATURE_SPOOF=$(IFS=:; echo "${spoof_args[*]}")

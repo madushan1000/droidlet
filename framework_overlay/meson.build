@@ -18,6 +18,7 @@ framework_overlay_classes = jar(
     'android/app/DroidletLauncherInstall.java',
     'android/app/DroidletLauncherJobs.java',
     'android/app/DroidletNotifications.java',
+    'android/app/DroidletPackageInstaller.java',
     'android/app/DroidletPackageRegistry.java',
     'android/app/DroidletLauncherServices.java',
     'android/app/DroidletContentProviders.java',

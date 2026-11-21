@@ -554,22 +554,6 @@ final class DroidletLauncherActivityServices {
 
     }
 
-    static final class PackageInstallerHandler implements InvocationHandler {
-        @Override
-        public Object invoke(Object proxy, Method method, Object[] args) {
-            String name = method.getName();
-            if ("getAllSessions".equals(name)
-                    || "getMySessions".equals(name)
-                    || "getStagedSessions".equals(name)) {
-                return parceledList(new ArrayList<Object>());
-            }
-            if ("getSessionInfo".equals(name) || "openSession".equals(name)) {
-                return null;
-            }
-            return defaultValue(method.getReturnType());
-        }
-    }
-
     static final class ActivityTaskManagerHandler implements InvocationHandler {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
