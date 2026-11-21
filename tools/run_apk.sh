@@ -1,9 +1,11 @@
 #!/bin/bash
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-cd "$SCRIPT_DIR" || exit 1
-
-PATH=${PATH}:${SCRIPT_DIR}
+INVOCATION_DIR=$PWD
+# Keep the caller's working directory so relative APK, screenshot, data and
+# input paths resolve where the command was typed.  The launcher binary is
+# found through PATH instead.
+export PATH="${SCRIPT_DIR}:${PATH}"
 
 # Friendly shorthands for opt-in auxiliary packages.
 launcher_args=()
@@ -33,6 +35,70 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+# Resolve the APK path.  Relative paths are accepted both from the directory
+# where the command was typed and from inst/bin (the historical working
+# directory), so both of these work from the repository root:
+#   inst/bin/run_apk.sh droidlet_test_apks/App.apk
+#   inst/bin/run_apk.sh ../droidlet_test_apks/App.apk
+apk_index=-1
+for i in "${!launcher_args[@]}"; do
+    case "${launcher_args[$i]}" in
+        *.apk)
+            apk_index=$i
+            break
+            ;;
+    esac
+done
+if [ "$apk_index" -ge 0 ]; then
+    apk=${launcher_args[$apk_index]}
+    case "$apk" in
+        /*)
+            resolved=$apk
+            if [ ! -f "$resolved" ]; then
+                echo "error: APK not found: $apk" >&2
+                exit 2
+            fi
+            ;;
+        *)
+            resolve_apk() {
+                local candidate=$1
+                printf '%s/%s\n' \
+                    "$(cd "$2" && cd "$(dirname "$candidate")" 2>/dev/null && pwd)" \
+                    "$(basename "$candidate")"
+            }
+            resolved=
+            if [ -f "$INVOCATION_DIR/$apk" ]; then
+                resolved=$(resolve_apk "$apk" "$INVOCATION_DIR")
+            elif [ -f "$SCRIPT_DIR/$apk" ]; then
+                resolved=$(resolve_apk "$apk" "$SCRIPT_DIR")
+            else
+                # Be forgiving about a leading ../ that overshoots the
+                # checkout (the historical wrapper ran from inst/bin).
+                # Try the same relative path with leading ../ removed from
+                # the invocation directory and the repository root.
+                stripped=$apk
+                while [[ "$stripped" == ../* ]]; do
+                    stripped=${stripped#../}
+                    if [ -f "$INVOCATION_DIR/$stripped" ]; then
+                        resolved=$(resolve_apk "$stripped" "$INVOCATION_DIR")
+                        break
+                    fi
+                    if [ -f "$SCRIPT_DIR/../../$stripped" ]; then
+                        resolved=$(resolve_apk "$stripped" "$SCRIPT_DIR/../..")
+                        break
+                    fi
+                done
+            fi
+            if [ -z "$resolved" ] || [ ! -f "$resolved" ]; then
+                echo "error: APK not found: $apk" >&2
+                echo "  tried: $INVOCATION_DIR/$apk" >&2
+                echo "  tried: $SCRIPT_DIR/$apk" >&2
+                exit 2
+            fi
+            launcher_args[$apk_index]=$resolved
+            ;;
+    esac
+fi
 set -- "${launcher_args[@]}"
 if [ ${#spoof_args[@]} -gt 0 ]; then
     DROIDLET_SIGNATURE_SPOOF=$(IFS=:; echo "${spoof_args[*]}")
