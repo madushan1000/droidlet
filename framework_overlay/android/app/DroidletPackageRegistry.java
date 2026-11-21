@@ -274,6 +274,15 @@ final class DroidletPackageRegistry {
             Object signatures = java.lang.reflect.Array.newInstance(signatureClass, 1);
             java.lang.reflect.Array.set(signatures, 0, signature);
             setField(info, "signatures", signatures);
+            // API 28+ callers such as microG's Self-Check read
+            // PackageInfo.signingInfo instead of signatures.  Without this
+            // the spoofed package still reports its real NOGAPPS certificate.
+            Class<?> detailsClass = Class.forName("android.content.pm.SigningDetails");
+            Object details = detailsClass.getConstructor(signatures.getClass(), int.class)
+                    .newInstance(signatures, 3 /* SIGNING_BLOCK_V3 */);
+            Object signingInfo = Class.forName("android.content.pm.SigningInfo")
+                    .getConstructor(detailsClass).newInstance(details);
+            setField(info, "signingInfo", signingInfo);
             log("signature spoof applied for " + packageName);
         } catch (Throwable t) {
             log("unable to apply signature spoof for " + packageName + ": " + t);

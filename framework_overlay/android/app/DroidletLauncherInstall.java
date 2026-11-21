@@ -262,6 +262,9 @@ final class DroidletLauncherInstall {
         registerLocalService("permissionmgr",
                 "android.permission.IPermissionManager",
                 new PermissionManagerHandler());
+        registerLocalService("crossprofileapps",
+                "android.content.pm.ICrossProfileApps",
+                new CrossProfileAppsHandler());
 
         Object parsed = parsePackageWithPackageParser(sourceApk.getAbsolutePath());
         ManifestInfo info = manifestInfoFromPackage(parsed);

@@ -789,6 +789,13 @@ final class DroidletLauncherStartup {
                 if (state == 3 /* ON_RESUME */) {
                     scheduleScreenshot(thread, 0);
                     scheduleExitMonitor(thread);
+                    try {
+                        Object record = findActivityRecord(thread);
+                        maybeRevealMicrogLoginWebView(thread, record != null
+                                ? getFieldValue(record, "activityInfo") : null);
+                    } catch (Throwable t) {
+                        log("unable to schedule login WebView reveal: " + t);
+                    }
                 } else if (System.getenv("DROIDLET_EXIT_AFTER_RESUME") != null) {
                     System.out.flush();
                     System.err.flush();

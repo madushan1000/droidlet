@@ -17,6 +17,15 @@ while [ $# -gt 0 ]; do
             ;;
         --microg)
             DROIDLET_MICROG=1
+            # microG's Google account flow creates a WebView.  Prefer the
+            # bundled provider so Aurora's Google button does not kill the
+            # process; DROIDLET_WEBVIEW=0 keeps it opt-out.
+            if [ "${DROIDLET_WEBVIEW:-}" != "0" ]; then
+                DROIDLET_WEBVIEW=1
+            fi
+            ;;
+        --no-webview)
+            DROIDLET_WEBVIEW=0
             ;;
         --spoof-signature)
             shift

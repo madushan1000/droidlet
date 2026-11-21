@@ -39,8 +39,10 @@ APK:
 inst/bin/run_apk.sh --microg droidlet_test_apks/GmsProbeApp.apk
 ```
 
-`run_apk.sh` points `DROIDLET_MICROG_APK` at the installed package.  An app can
-also use `DROIDLET_EXTRA_APKS` / `DROIDLET_MICROG_APK` directly.
+`run_apk.sh` points `DROIDLET_MICROG_APK` at the installed package.  It also
+enables the bundled WebView provider, because microG's Google account/login
+flow constructs a `WebView`; use `--no-webview` to keep it disabled.  An app
+can also use `DROIDLET_EXTRA_APKS` / `DROIDLET_MICROG_APK` directly.
 
 ## Signature spoofing
 

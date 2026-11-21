@@ -18,6 +18,7 @@ import java.util.Set;
 
 import static android.app.DroidletLauncher.*;
 import static android.app.DroidletLauncherInstall.*;
+import static android.app.DroidletLauncherInspection.*;
 import static android.app.DroidletLauncherStartup.*;
 import static android.app.DroidletLauncherWindows.*;
 
@@ -66,14 +67,15 @@ final class DroidletLauncherActivities {
         Object intent = makeIntent();
         Object info = sActivityInfo;
         String className = sClassName;
-        if (System.getenv("DROIDLET_START_URI") != null) {
+        if (System.getenv("DROIDLET_START_URI") != null
+                || System.getenv("DROIDLET_START_COMPONENT") != null) {
             Object resolved = resolveActivityInfo(intent);
             if (resolved != null) {
                 info = resolved;
                 className = (String) getFieldValue(resolved, "name");
                 log("launch intent resolves to " + className);
             } else {
-                log("no activity matches the start URI; using the main activity");
+                log("no activity matches the start intent; using the main activity");
                 intent.getClass()
                         .getMethod("setClassName", String.class, String.class)
                         .invoke(intent, sPackageName, sClassName);
@@ -94,42 +96,144 @@ final class DroidletLauncherActivities {
         }
         Class<?> intentClass = intent.getClass();
         Object component = intentClass.getMethod("getComponent").invoke(intent);
-        if (component != null) {
-            String pkg = componentField(component, "getPackageName");
-            String cls = componentField(component, "getClassName");
-            if (!sPackageName.equals(pkg)) {
-                log("startActivity: cross-package component not supported: "
-                        + pkg + "/" + cls);
-                return null;
-            }
-            Object info = findParsedActivity(sParsedPackage, cls);
-            if (info == null) {
-                log("startActivity: activity not declared in manifest: " + cls);
-            }
-            return info;
-        }
-
         String action = (String) intentClass.getMethod("getAction").invoke(intent);
         String type = (String) intentClass.getMethod("getType").invoke(intent);
         String scheme = (String) intentClass.getMethod("getScheme").invoke(intent);
         Object data = intentClass.getMethod("getData").invoke(intent);
         Set<?> categories = (Set<?>) intentClass.getMethod("getCategories").invoke(intent);
         Class<?> uriClass = Class.forName("android.net.Uri");
-        List<?> activities = (List<?>) getFieldValue(sParsedPackage, "activities");
-        for (Object activity : activities) {
-            List<?> filters = (List<?>) getFieldValue(activity, "intents");
-            for (Object filter : filters) {
-                int match = (Integer) filter.getClass()
-                        .getMethod("match", String.class, String.class, String.class,
-                                uriClass, Set.class, String.class)
-                        .invoke(filter, action, type, scheme, data, categories, "droidlet");
-                if (match >= 0) {
-                    return getFieldValue(activity, "info");
+
+        if (component != null) {
+            String pkg = componentField(component, "getPackageName");
+            String cls = componentField(component, "getClassName");
+            if ("android".equals(pkg)) {
+                Object info = frameworkActivityInfo(cls);
+                if (info != null) {
+                    log("startActivity: framework activity " + cls);
+                    return info;
+                }
+                log("startActivity: unknown framework activity " + cls);
+                return null;
+            }
+            if ("com.google.android.gms".equals(pkg)
+                    && "org.microg.gms.auth.login.LoginActivity".equals(cls)
+                    && sWebViewProviderPackage == null) {
+                log("startActivity: microG login needs a WebView provider;"
+                        + " run with --webview (or use --microg, which enables it)");
+                return null;
+            }
+            DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+            if (entry == null) {
+                log("startActivity: unknown package " + pkg + "/" + cls);
+                return null;
+            }
+            Object parsed = findParsedActivityComponent(entry.parsedPackage, cls);
+            if (parsed == null) {
+                log("startActivity: activity not declared in manifest: " + pkg + "/" + cls);
+                return null;
+            }
+            if (!entry.primary && !activityExported(parsed)
+                    && !isCallerPackage(pkg)) {
+                log("startActivity: activity not exported: " + pkg + "/" + cls);
+                return null;
+            }
+            if (entry.primary) {
+                return getFieldValue(parsed, "info");
+            }
+            Object info = generateComponentInfo("Activity", parsed, 0);
+            if (info != null) {
+                setField(info, "applicationInfo", entry.applicationInfo);
+            }
+            return info;
+        }
+
+        for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+            if (entry.parsedPackage == null) {
+                continue;
+            }
+            List<?> activities = (List<?>) getFieldValue(entry.parsedPackage, "activities");
+            for (Object activity : activities) {
+                if (!entry.primary && !activityExported(activity)) {
+                    continue;
+                }
+                List<?> filters = (List<?>) getFieldValue(activity, "intents");
+                for (Object filter : filters) {
+                    int match = (Integer) filter.getClass()
+                            .getMethod("match", String.class, String.class, String.class,
+                                    uriClass, Set.class, String.class)
+                            .invoke(filter, action, type, scheme, data, categories, "droidlet");
+                    if (match >= 0) {
+                        if (entry.primary) {
+                            return getFieldValue(activity, "info");
+                        }
+                        Object info = generateComponentInfo("Activity", activity, 0);
+                        if (info != null) {
+                            setField(info, "applicationInfo", entry.applicationInfo);
+                        }
+                        return info;
+                    }
                 }
             }
         }
         log("startActivity: no activity matches " + intent);
         return null;
+    }
+
+    /*
+     * AccountManager.newChooseAccountIntent() points at a framework activity
+     * in the "android" package, which is not in the registry.  The system
+     * context already owns the framework LoadedApk/resources, so synthesize an
+     * ActivityInfo around its ApplicationInfo and let ActivityThread launch
+     * the boot-classpath class normally.  ChooseTypeAndAccountActivity then
+     * calls AccountManager.addAccount(), which reaches microG's authenticator.
+     */
+    static Object frameworkActivityInfo(String className) {
+        if (!"android.accounts.ChooseTypeAndAccountActivity".equals(className)
+                && !"android.accounts.ChooseAccountActivity".equals(className)) {
+            return null;
+        }
+        try {
+            ContextImpl system = ActivityThread.currentActivityThread().getSystemContext();
+            android.content.pm.ApplicationInfo appInfo = system.getApplicationInfo();
+            android.content.pm.ActivityInfo info = new android.content.pm.ActivityInfo();
+            info.name = className;
+            info.packageName = "android";
+            info.applicationInfo = appInfo;
+            info.processName = appInfo.processName != null
+                    ? appInfo.processName : "android";
+            info.exported = true;
+            info.enabled = true;
+            info.launchMode = android.content.pm.ActivityInfo.LAUNCH_MULTIPLE;
+            info.screenOrientation =
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+            return info;
+        } catch (Throwable t) {
+            log("unable to create framework activity info for " + className + ": " + t);
+            return null;
+        }
+    }
+
+    static boolean isCallerPackage(String packageName) {
+        ActivityRecord top = topRecord();
+        if (top == null || top.info == null) {
+            return false;
+        }
+        try {
+            Object infoPackage = getFieldValue(top.info, "packageName");
+            return packageName.equals(infoPackage);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean activityExported(Object parsedActivity) {
+        try {
+            Object info = getFieldValue(parsedActivity, "info");
+            Object exported = getFieldValue(info, "exported");
+            return !(exported instanceof Boolean) || (Boolean) exported;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     static void handleStartActivity(Object intent, Object resultTo,
@@ -417,6 +521,12 @@ final class DroidletLauncherActivities {
         Method schedule = sIApplicationThreadClass.getMethod(
                 "scheduleTransaction", sClientTransactionClass);
         schedule.invoke(sAppThread, transaction);
+        try {
+            maybeRevealMicrogLoginWebView(ActivityThread.currentActivityThread(),
+                    record.info);
+        } catch (Throwable t) {
+            log("unable to schedule login WebView reveal: " + t);
+        }
     }
 
     static void scheduleResume(ActivityRecord record) throws Exception {
@@ -516,6 +626,19 @@ final class DroidletLauncherActivities {
 
     static Object makeIntent() throws Exception {
         Class<?> intentClass = Class.forName("android.content.Intent");
+        String startComponent = System.getenv("DROIDLET_START_COMPONENT");
+        if (startComponent != null && !startComponent.isEmpty()) {
+            int slash = startComponent.indexOf('/');
+            String pkg = slash >= 0 ? startComponent.substring(0, slash) : sPackageName;
+            String cls = slash >= 0 ? startComponent.substring(slash + 1) : startComponent;
+            if (cls.startsWith(".")) {
+                cls = pkg + cls;
+            }
+            Object intent = intentClass.getDeclaredConstructor().newInstance();
+            intentClass.getMethod("setClassName", String.class, String.class)
+                    .invoke(intent, pkg, cls);
+            return intent;
+        }
         String startUri = System.getenv("DROIDLET_START_URI");
         if (startUri != null && !startUri.isEmpty()) {
             Class<?> uriClass = Class.forName("android.net.Uri");

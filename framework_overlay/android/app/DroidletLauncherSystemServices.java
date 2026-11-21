@@ -11,6 +11,8 @@
 
 package android.app;
 
+import android.content.Context;
+import android.content.Intent;
 import android.os.Binder;
 import android.os.Bundle;
 
@@ -79,6 +81,29 @@ final class DroidletLauncherSystemServices {
         }
     }
 
+    /*
+     * There is no managed profile on the host.  Return an empty profile list
+     * and "cannot interact" rather than leaving the service unpublished:
+     * SystemServiceRegistry caches a null CrossProfileApps, and microG's
+     * Self-Check dereferences it unconditionally on API 30+.
+     */
+    static final class CrossProfileAppsHandler implements InvocationHandler {
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) {
+            String name = method.getName();
+            if ("getTargetUserProfiles".equals(name)) {
+                return new ArrayList<Object>();
+            }
+            if ("canInteractAcrossProfiles".equals(name)
+                    || "canRequestInteractAcrossProfiles".equals(name)
+                    || "canConfigureInteractAcrossProfiles".equals(name)
+                    || "canUserAttemptToConfigureInteractAcrossProfiles".equals(name)) {
+                return false;
+            }
+            return defaultValue(method.getReturnType());
+        }
+    }
+
     static final class UserManagerHandler implements InvocationHandler {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) {
@@ -142,23 +167,106 @@ final class DroidletLauncherSystemServices {
     }
 
     static final class PermissionManagerHandler implements InvocationHandler {
+        private static final int PROTECTION_NORMAL = 0;
+        private static final int PROTECTION_DANGEROUS = 1;
+
         @Override
-        public Object invoke(Object proxy, Method method, Object[] args) {
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
             if ("getSplitPermissions".equals(name)) {
                 return new ArrayList<Object>();
             }
+            if ("getPermissionInfo".equals(name) && args != null && args.length > 0) {
+                return platformPermissionInfo((String) args[0]);
+            }
+            if ("getPermissionGroupInfo".equals(name) && args != null && args.length > 0) {
+                return permissionGroupInfo((String) args[0]);
+            }
             if ("getAllPermissionGroups".equals(name)
                     || "queryPermissionsByGroup".equals(name)) {
-                return null;
+                return parceledList(new ArrayList<Object>());
             }
             return defaultValue(method.getReturnType());
+        }
+
+        /*
+         * The host does not run PackageManagerService, but apps still expect
+         * the platform's own permission declarations.  microG's Self-Check,
+         * for example, calls getPermissionInfo() for each runtime permission
+         * and treats NameNotFoundException as "system not set up".  Report
+         * the standard android.permission.* namespace with the same runtime
+         * classification the platform uses.
+         */
+        private static Object platformPermissionInfo(String permName) throws Exception {
+            if (permName == null || !permName.startsWith("android.permission.")) {
+                return null;
+            }
+            Class<?> infoClass = Class.forName("android.content.pm.PermissionInfo");
+            Object info = infoClass.getDeclaredConstructor().newInstance();
+            setField(info, "name", permName);
+            setField(info, "packageName", "android");
+            setField(info, "protectionLevel", isDangerousPermission(permName)
+                    ? PROTECTION_DANGEROUS : PROTECTION_NORMAL);
+            setField(info, "nonLocalizedLabel", permissionLabel(permName));
+            return info;
+        }
+
+        private static Object permissionGroupInfo(String groupName) throws Exception {
+            if (groupName == null || !groupName.startsWith("android.permission-group.")) {
+                return null;
+            }
+            Class<?> infoClass = Class.forName("android.content.pm.PermissionGroupInfo");
+            Object info = infoClass.getDeclaredConstructor().newInstance();
+            setField(info, "name", groupName);
+            setField(info, "packageName", "android");
+            setField(info, "nonLocalizedLabel", permissionLabel(groupName));
+            return info;
+        }
+
+        private static boolean isDangerousPermission(String permName) {
+            switch (permName) {
+                case "android.permission.ACCESS_COARSE_LOCATION":
+                case "android.permission.ACCESS_FINE_LOCATION":
+                case "android.permission.ACCESS_BACKGROUND_LOCATION":
+                case "android.permission.READ_EXTERNAL_STORAGE":
+                case "android.permission.WRITE_EXTERNAL_STORAGE":
+                case "android.permission.GET_ACCOUNTS":
+                case "android.permission.POST_NOTIFICATIONS":
+                case "android.permission.READ_PHONE_STATE":
+                case "android.permission.RECEIVE_SMS":
+                case "android.permission.READ_CONTACTS":
+                case "android.permission.WRITE_CONTACTS":
+                case "android.permission.CAMERA":
+                case "android.permission.RECORD_AUDIO":
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        private static String permissionLabel(String name) {
+            int dot = Math.max(name.lastIndexOf('.'), name.lastIndexOf('-'));
+            String tail = dot >= 0 ? name.substring(dot + 1) : name;
+            StringBuilder label = new StringBuilder();
+            for (String word : tail.split("_")) {
+                if (word.isEmpty()) {
+                    continue;
+                }
+                if (label.length() > 0) {
+                    label.append(' ');
+                }
+                label.append(Character.toUpperCase(word.charAt(0)))
+                        .append(word.substring(1).toLowerCase());
+            }
+            return label.length() == 0 ? name : label.toString();
         }
     }
 
     static final class ConnectivityManagerHandler implements InvocationHandler {
         private Object mNetwork;
         private Object mCapabilities;
+        private Object mNetworkInfo;
+        private Object mLinkProperties;
 
         private synchronized Object network() throws Exception {
             if (mNetwork == null) {
@@ -186,6 +294,101 @@ final class DroidletLauncherSystemServices {
                 mCapabilities = caps;
             }
             return mCapabilities;
+        }
+
+        private synchronized Object networkInfo() throws Exception {
+            if (mNetworkInfo == null) {
+                Class<?> infoClass = Class.forName("android.net.NetworkInfo");
+                Object info = infoClass.getConstructor(int.class, int.class,
+                        String.class, String.class)
+                        .newInstance(1 /* TYPE_WIFI */, 0, "WIFI", "");
+                Class<?> stateClass = Class.forName("android.net.NetworkInfo$DetailedState");
+                Object connected = enumConstant(stateClass, "CONNECTED");
+                infoClass.getMethod("setDetailedState", stateClass, String.class, String.class)
+                        .invoke(info, connected, null, null);
+                mNetworkInfo = info;
+            }
+            return mNetworkInfo;
+        }
+
+        private synchronized Object linkProperties() throws Exception {
+            if (mLinkProperties == null) {
+                Class<?> linkClass = Class.forName("android.net.LinkProperties");
+                Object link = linkClass.getDeclaredConstructor().newInstance();
+                linkClass.getMethod("setInterfaceName", String.class)
+                        .invoke(link, "wlan0");
+                // Chromium logs "Failed to read DnsConfig" without a
+                // LinkProperties object.  Use the host resolver's nameservers
+                // where the platform exposes addDnsServer().
+                try {
+                    Method addDns = linkClass.getMethod("addDnsServer",
+                            Class.forName("java.net.InetAddress"));
+                    java.io.BufferedReader reader = new java.io.BufferedReader(
+                            new java.io.FileReader("/etc/resolv.conf"));
+                    String line;
+                    while ((line = reader.readLine()) != null) {
+                        line = line.trim();
+                        if (!line.startsWith("nameserver")) {
+                            continue;
+                        }
+                        String[] parts = line.split("\\s+");
+                        if (parts.length < 2) {
+                            continue;
+                        }
+                        try {
+                            addDns.invoke(link, java.net.InetAddress.getByName(parts[1]));
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    reader.close();
+                } catch (Throwable ignored) {
+                }
+                mLinkProperties = link;
+            }
+            return mLinkProperties;
+        }
+
+        private Object firstNetworkCallback(Object[] args) {
+            if (args == null) {
+                return null;
+            }
+            try {
+                Class<?> callbackClass =
+                        Class.forName("android.net.ConnectivityManager$NetworkCallback");
+                for (Object arg : args) {
+                    if (callbackClass.isInstance(arg)) {
+                        return arg;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return null;
+        }
+
+        private void notifyNetworkAvailable(final Object callback) {
+            if (callback == null) {
+                return;
+            }
+            postToActivityThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Class<?> callbackClass =
+                                Class.forName("android.net.ConnectivityManager$NetworkCallback");
+                        Class<?> networkClass = Class.forName("android.net.Network");
+                        Class<?> capsClass = Class.forName("android.net.NetworkCapabilities");
+                        Class<?> linkClass = Class.forName("android.net.LinkProperties");
+                        callbackClass.getMethod("onAvailable", networkClass)
+                                .invoke(callback, network());
+                        callbackClass.getMethod("onCapabilitiesChanged", networkClass, capsClass)
+                                .invoke(callback, network(), capabilities());
+                        callbackClass.getMethod("onLinkPropertiesChanged", networkClass, linkClass)
+                                .invoke(callback, network(), linkProperties());
+                    } catch (Throwable t) {
+                        log("connectivity: unable to notify callback: " + t);
+                    }
+                }
+            });
         }
 
         private Object networkRequest(Object[] args, boolean listen) {
@@ -226,9 +429,13 @@ final class DroidletLauncherSystemServices {
                 // internet-capable network keeps WorkManager's tracker happy.
                 return capabilities();
             }
-            if ("getActiveNetworkInfo".equals(name) || "getNetworkInfo".equals(name)
-                    || "getLinkProperties".equals(name)) {
-                return null;
+            if ("getActiveNetworkInfo".equals(name) || "getNetworkInfo".equals(name)) {
+                // Deprecated since API 29, but microG's login flow still calls
+                // getActiveNetworkInfo() before showing the WebView.
+                return networkInfo();
+            }
+            if ("getLinkProperties".equals(name)) {
+                return linkProperties();
             }
             if ("getAllNetworks".equals(name)) {
                 Object array = java.lang.reflect.Array.newInstance(
@@ -258,8 +465,11 @@ final class DroidletLauncherSystemServices {
                 return networkRequest(args, "listenForNetwork".equals(name));
             }
             if ("registerNetworkCallback".equals(name)
-                    || "registerDefaultNetworkCallback".equals(name)
-                    || "unregisterNetworkCallback".equals(name)
+                    || "registerDefaultNetworkCallback".equals(name)) {
+                notifyNetworkAvailable(firstNetworkCallback(args));
+                return null;
+            }
+            if ("unregisterNetworkCallback".equals(name)
                     || "releaseNetworkRequest".equals(name)
                     || "addDefaultNetworkActiveListener".equals(name)
                     || "removeDefaultNetworkActiveListener".equals(name)) {
@@ -497,23 +707,842 @@ final class DroidletLauncherSystemServices {
     }
 
     static final class AccountManagerHandler implements InvocationHandler {
+        private static final Object sLock = new Object();
+        private static final java.util.LinkedHashMap<String, AccountRecord> sAccounts =
+                new java.util.LinkedHashMap<>();
+        private static final java.util.HashMap<String, Object> sAuthenticators =
+                new java.util.HashMap<>();
+        private static final java.util.HashMap<String, Object> sAccountResources =
+                new java.util.HashMap<>();
+        private static java.util.List<AuthenticatorInfo> sAuthenticatorInfos;
+        private static boolean sLoaded;
+
+        static final class AccountRecord {
+            String name;
+            String type;
+            String password;
+            final java.util.LinkedHashMap<String, String> userData =
+                    new java.util.LinkedHashMap<>();
+            final java.util.LinkedHashMap<String, String> tokens =
+                    new java.util.LinkedHashMap<>();
+            final java.util.LinkedHashMap<String, Integer> visibility =
+                    new java.util.LinkedHashMap<>();
+        }
+
+        static final class AuthenticatorInfo {
+            String accountType;
+            String packageName;
+            String serviceName;
+            int labelId;
+            int iconId;
+            int smallIconId;
+            int preferencesId;
+            boolean customTokens;
+        }
+
         @Override
-        public Object invoke(Object proxy, Method method, Object[] args) {
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
-            if (name.startsWith("getAccounts")) {
-                return emptyArray("android.accounts.Account");
+            synchronized (sLock) {
+                loadAccounts();
+                try {
+                    return handle(name, args, method.getReturnType());
+                } catch (java.lang.reflect.InvocationTargetException e) {
+                    Throwable cause = e.getCause() != null ? e.getCause() : e;
+                    if (deliverError(method.getReturnType(), args, cause)) {
+                        return defaultValue(method.getReturnType());
+                    }
+                    throw cause;
+                } catch (Throwable t) {
+                    if (deliverError(method.getReturnType(), args, t)) {
+                        return defaultValue(method.getReturnType());
+                    }
+                    throw t;
+                }
+            }
+        }
+
+        private static boolean deliverError(Class<?> returnType, Object[] args, Throwable t) {
+            if (args == null || args.length == 0
+                    || !(args[0] instanceof android.accounts.IAccountManagerResponse)) {
+                return false;
+            }
+            Bundle error = new Bundle();
+            error.putInt(android.accounts.AccountManager.KEY_ERROR_CODE,
+                    android.accounts.AccountManager.ERROR_CODE_REMOTE_EXCEPTION);
+            error.putString(android.accounts.AccountManager.KEY_ERROR_MESSAGE,
+                    String.valueOf(t));
+            respond(args[0], error);
+            log("account: request failed: " + t);
+            return true;
+        }
+
+        private Object handle(String name, Object[] args, Class<?> returnType)
+                throws Throwable {
+            if ("getPassword".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                return record != null ? record.password : null;
+            }
+            if ("setPassword".equals(name)) {
+                record((android.accounts.Account) args[0], true).password = (String) args[1];
+                saveAccounts();
+                return null;
+            }
+            if ("clearPassword".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                if (record != null) {
+                    record.password = null;
+                    saveAccounts();
+                }
+                return null;
+            }
+            if ("getUserData".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                return record != null ? record.userData.get((String) args[1]) : null;
+            }
+            if ("setUserData".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], true);
+                String value = (String) args[2];
+                if (value == null) {
+                    record.userData.remove((String) args[1]);
+                } else {
+                    record.userData.put((String) args[1], value);
+                }
+                saveAccounts();
+                return null;
             }
             if ("getAuthenticatorTypes".equals(name)
                     || "getAuthenticatorTypesAsUser".equals(name)) {
-                return emptyArray("android.accounts.AuthenticatorDescription");
+                return authenticatorTypes();
+            }
+            if ("getAccountsForPackage".equals(name)) {
+                return accounts(null);
+            }
+            if ("getAccountsByTypeForPackage".equals(name)
+                    || "getAccountsAsUser".equals(name)) {
+                return accounts((String) args[0]);
             }
             if ("getAccountsAndVisibilityForPackage".equals(name)) {
-                return new java.util.HashMap<String, Integer>();
+                return visibilityMap((String) args[0], (String) args[1]);
+            }
+            if ("getPackagesAndVisibilityForAccount".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                java.util.Map<String, Integer> result = new java.util.HashMap<>();
+                if (record != null) {
+                    result.putAll(record.visibility);
+                }
+                return result;
             }
             if ("hasFeatures".equals(name)) {
-                return false;
+                Bundle result = new Bundle();
+                result.putBoolean(android.accounts.AccountManager.KEY_BOOLEAN_RESULT, false);
+                respond(args[0], result);
+                return null;
             }
-            return defaultValue(method.getReturnType());
+            if ("getAccountByTypeAndFeatures".equals(name)) {
+                android.accounts.Account[] matches = accounts((String) args[1]);
+                Bundle result = new Bundle();
+                if (matches.length > 0) {
+                    result.putParcelableArray(android.accounts.AccountManager.KEY_ACCOUNTS,
+                            new android.accounts.Account[] {matches[0]});
+                }
+                respond(args[0], result);
+                return null;
+            }
+            if ("getAccountsByFeatures".equals(name)) {
+                Bundle result = new Bundle();
+                result.putParcelableArray(android.accounts.AccountManager.KEY_ACCOUNTS,
+                        accounts((String) args[1]));
+                respond(args[0], result);
+                return null;
+            }
+            if ("addAccountExplicitly".equals(name)
+                    || "addAccountExplicitlyWithVisibility".equals(name)) {
+                android.accounts.Account account = (android.accounts.Account) args[0];
+                String password = (String) args[1];
+                Bundle extras = (Bundle) args[2];
+                AccountRecord record = record(account, true);
+                record.password = password;
+                if (extras != null) {
+                    for (String key : extras.keySet()) {
+                        record.userData.put(key, String.valueOf(extras.get(key)));
+                    }
+                }
+                if ("addAccountExplicitlyWithVisibility".equals(name) && args[3] != null) {
+                    for (Object item : ((java.util.Map<?, ?>) args[3]).entrySet()) {
+                        java.util.Map.Entry<?, ?> entry =
+                                (java.util.Map.Entry<?, ?>) item;
+                        record.visibility.put(String.valueOf(entry.getKey()),
+                                ((Number) entry.getValue()).intValue());
+                    }
+                }
+                saveAccounts();
+                log("account: added " + account.type + "/" + account.name);
+                return true;
+            }
+            if ("removeAccountExplicitly".equals(name)) {
+                boolean removed = sAccounts.remove(
+                        accountKey((android.accounts.Account) args[0])) != null;
+                saveAccounts();
+                return removed;
+            }
+            if ("removeAccountAsUser".equals(name)) {
+                boolean removed = sAccounts.remove(
+                        accountKey((android.accounts.Account) args[1])) != null;
+                Bundle result = new Bundle();
+                result.putBoolean(android.accounts.AccountManager.KEY_BOOLEAN_RESULT, removed);
+                respond(args[0], result);
+                saveAccounts();
+                return null;
+            }
+            if ("copyAccountToUser".equals(name)) {
+                respond(args[0], new Bundle());
+                return null;
+            }
+            if ("invalidateAuthToken".equals(name)) {
+                String type = (String) args[0];
+                String token = (String) args[1];
+                for (AccountRecord record : sAccounts.values()) {
+                    if (!record.type.equals(type)) {
+                        continue;
+                    }
+                    java.util.Iterator<String> keys = record.tokens.keySet().iterator();
+                    while (keys.hasNext()) {
+                        if (token != null && token.equals(record.tokens.get(keys.next()))) {
+                            keys.remove();
+                        }
+                    }
+                }
+                saveAccounts();
+                return null;
+            }
+            if ("peekAuthToken".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                return record != null ? record.tokens.get((String) args[1]) : null;
+            }
+            if ("setAuthToken".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], true);
+                String tokenType = (String) args[1];
+                String token = (String) args[2];
+                if (token == null) {
+                    record.tokens.remove(tokenType);
+                } else {
+                    record.tokens.put(tokenType, token);
+                }
+                saveAccounts();
+                return null;
+            }
+            if ("updateAppPermission".equals(name)
+                    || "registerAccountListener".equals(name)
+                    || "unregisterAccountListener".equals(name)
+                    || "onAccountAccessed".equals(name)) {
+                return null;
+            }
+            if ("getAuthToken".equals(name)) {
+                dispatchAuthToken(args[0], (android.accounts.Account) args[1],
+                        (String) args[2], args[5]);
+                return null;
+            }
+            if ("addAccount".equals(name) || "addAccountAsUser".equals(name)) {
+                dispatchAddAccount(args[0], (String) args[1], (String) args[2],
+                        (String[]) args[3], (Bundle) args[5]);
+                return null;
+            }
+            if ("updateCredentials".equals(name)
+                    || "startUpdateCredentialsSession".equals(name)) {
+                dispatchUpdateCredentials(args[0], (android.accounts.Account) args[1],
+                        (String) args[2], args[4]);
+                return null;
+            }
+            if ("startAddAccountSession".equals(name)) {
+                dispatchAddAccount(args[0], (String) args[1], (String) args[2],
+                        (String[]) args[3], (Bundle) args[5]);
+                return null;
+            }
+            if ("editProperties".equals(name)) {
+                dispatchSimple(args[0], (String) args[1], "editProperties",
+                        new Class<?>[] {
+                                Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                                String.class},
+                        new Object[] {null, (String) args[1]});
+                return null;
+            }
+            if ("confirmCredentialsAsUser".equals(name)) {
+                android.accounts.Account account = (android.accounts.Account) args[1];
+                dispatchSimple(args[0], account.type, "confirmCredentials",
+                        new Class<?>[] {
+                                Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                                android.accounts.Account.class, Bundle.class},
+                        new Object[] {null, account, args[2]});
+                return null;
+            }
+            if ("getAuthTokenLabel".equals(name)) {
+                dispatchSimple(args[0], (String) args[1], "getAuthTokenLabel",
+                        new Class<?>[] {
+                                Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                                String.class, String.class},
+                        new Object[] {null, (String) args[1], (String) args[2]});
+                return null;
+            }
+            if ("accountAuthenticated".equals(name)) {
+                return true;
+            }
+            if ("renameAccount".equals(name)) {
+                android.accounts.Account oldAccount = (android.accounts.Account) args[1];
+                AccountRecord record = sAccounts.remove(accountKey(oldAccount));
+                Bundle result = new Bundle();
+                if (record != null) {
+                    record.name = (String) args[2];
+                    sAccounts.put(accountKey(record), record);
+                    result.putString(android.accounts.AccountManager.KEY_ACCOUNT_NAME,
+                            record.name);
+                    result.putString(android.accounts.AccountManager.KEY_ACCOUNT_TYPE,
+                            record.type);
+                    saveAccounts();
+                }
+                respond(args[0], result);
+                return null;
+            }
+            if ("getPreviousName".equals(name)) {
+                return null;
+            }
+            if ("finishSessionAsUser".equals(name)) {
+                Bundle result = new Bundle();
+                result.putInt(android.accounts.AccountManager.KEY_ERROR_CODE,
+                        android.accounts.AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION);
+                result.putString(android.accounts.AccountManager.KEY_ERROR_MESSAGE,
+                        "account sessions are not supported");
+                respond(args[0], result);
+                return null;
+            }
+            if ("someUserHasAccount".equals(name)) {
+                return record((android.accounts.Account) args[0], false) != null;
+            }
+            if ("isCredentialsUpdateSuggested".equals(name)) {
+                Bundle result = new Bundle();
+                result.putBoolean(android.accounts.AccountManager.KEY_BOOLEAN_RESULT, false);
+                respond(args[0], result);
+                return null;
+            }
+            if ("setAccountVisibility".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], true);
+                int visibility = ((Number) args[2]).intValue();
+                record.visibility.put((String) args[1], visibility);
+                saveAccounts();
+                return visibility != android.accounts.AccountManager.VISIBILITY_NOT_VISIBLE;
+            }
+            if ("getAccountVisibility".equals(name)) {
+                AccountRecord record = record((android.accounts.Account) args[0], false);
+                Integer visibility = record != null
+                        ? record.visibility.get((String) args[1]) : null;
+                return visibility != null
+                        ? visibility : android.accounts.AccountManager.VISIBILITY_VISIBLE;
+            }
+            if ("hasAccountAccess".equals(name)) {
+                return true;
+            }
+            if ("createRequestAccountAccessIntentSenderAsUser".equals(name)) {
+                return null;
+            }
+            // Only methods this shim does not model reach here.
+            return defaultValue(returnType);
+        }
+
+        private static java.util.Map<android.accounts.Account, Integer> visibilityMap(
+                String packageName, String accountType) {
+            java.util.Map<android.accounts.Account, Integer> result =
+                    new java.util.HashMap<>();
+            for (AccountRecord record : sAccounts.values()) {
+                if (accountType == null || accountType.equals(record.type)) {
+                    Integer visibility = record.visibility.get(packageName);
+                    result.put(account(record),
+                            visibility != null
+                                    ? visibility
+                                    : android.accounts.AccountManager.VISIBILITY_VISIBLE);
+                }
+            }
+            return result;
+        }
+
+        private static android.accounts.Account[] accounts(String type) {
+            java.util.ArrayList<android.accounts.Account> result =
+                    new java.util.ArrayList<>();
+            for (AccountRecord record : sAccounts.values()) {
+                if (type == null || type.equals(record.type)) {
+                    result.add(account(record));
+                }
+            }
+            return result.toArray(new android.accounts.Account[0]);
+        }
+
+        private static android.accounts.Account account(AccountRecord record) {
+            return new android.accounts.Account(record.name, record.type);
+        }
+
+        private static String accountKey(android.accounts.Account account) {
+            return account.type + "|" + account.name;
+        }
+
+        private static String accountKey(AccountRecord record) {
+            return record.type + "|" + record.name;
+        }
+
+        private static AccountRecord record(android.accounts.Account account, boolean create) {
+            if (account == null) {
+                return null;
+            }
+            loadAccounts();
+            AccountRecord record = sAccounts.get(accountKey(account));
+            if (record == null && create) {
+                record = new AccountRecord();
+                record.name = account.name;
+                record.type = account.type;
+                sAccounts.put(accountKey(account), record);
+            }
+            return record;
+        }
+
+        private static void respond(Object response, Bundle result) {
+            if (response instanceof android.accounts.IAccountManagerResponse) {
+                try {
+                    ((android.accounts.IAccountManagerResponse) response).onResult(result);
+                } catch (Throwable t) {
+                    log("account: unable to deliver response: " + t);
+                }
+            }
+        }
+
+        private static Object bridgeResponse(final Object managerResponse) throws Exception {
+            Class<?> iface = Class.forName("android.accounts.IAccountAuthenticatorResponse");
+            return java.lang.reflect.Proxy.newProxyInstance(iface.getClassLoader(),
+                    new Class<?>[] {iface}, new InvocationHandler() {
+                        @Override
+                        public Object invoke(Object proxy, Method method, Object[] args)
+                                throws Throwable {
+                            String name = method.getName();
+                            if ("onResult".equals(name)) {
+                                respond(managerResponse, (Bundle) args[0]);
+                            } else if ("onError".equals(name)) {
+                                if (managerResponse instanceof
+                                        android.accounts.IAccountManagerResponse) {
+                                    ((android.accounts.IAccountManagerResponse) managerResponse)
+                                            .onError(((Number) args[0]).intValue(),
+                                                    (String) args[1]);
+                                }
+                            }
+                            return null;
+                        }
+                    });
+        }
+
+        private void dispatchAddAccount(Object response, String accountType,
+                String authTokenType, String[] features, Bundle options) throws Exception {
+            AuthenticatorInfo info = authenticatorForType(accountType);
+            if (info == null) {
+                Bundle result = new Bundle();
+                result.putInt(android.accounts.AccountManager.KEY_ERROR_CODE,
+                        android.accounts.AccountManager.ERROR_CODE_UNSUPPORTED_OPERATION);
+                result.putString(android.accounts.AccountManager.KEY_ERROR_MESSAGE,
+                        "no authenticator for " + accountType);
+                respond(response, result);
+                return;
+            }
+            Object authenticator = authenticator(info);
+            Object bridge = bridgeResponse(response);
+            Bundle result = (Bundle) authenticatorMethod(authenticator, "addAccount",
+                    new Class<?>[] {
+                            Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                            String.class, String.class, String[].class, Bundle.class},
+                    new Object[] {bridge, accountType, authTokenType, features, options});
+            if (result != null && response != null) {
+                respond(response, result);
+            }
+        }
+
+        private void dispatchAuthToken(Object response, android.accounts.Account account,
+                String authTokenType, Object options) throws Exception {
+            AuthenticatorInfo info = authenticatorForType(account.type);
+            if (info == null) {
+                Bundle result = new Bundle();
+                result.putInt(android.accounts.AccountManager.KEY_ERROR_CODE,
+                        android.accounts.AccountManager.ERROR_CODE_BAD_ARGUMENTS);
+                respond(response, result);
+                return;
+            }
+            Bundle request = options instanceof Bundle ? (Bundle) options : new Bundle();
+            String callerPackage =
+                    request.getString(android.accounts.AccountManager.KEY_ANDROID_PACKAGE_NAME);
+            if (callerPackage == null || callerPackage.isEmpty()) {
+                callerPackage = sPackageName;
+                request.putString(android.accounts.AccountManager.KEY_ANDROID_PACKAGE_NAME,
+                        callerPackage);
+            }
+            if (!request.containsKey(android.accounts.AccountManager.KEY_CALLER_UID)) {
+                DroidletPackageRegistry.Entry entry =
+                        DroidletPackageRegistry.find(callerPackage);
+                request.putInt(android.accounts.AccountManager.KEY_CALLER_UID,
+                        entry != null ? entry.uid : 1000);
+            }
+            request.putInt(android.accounts.AccountManager.KEY_CALLER_PID, 0);
+            Object authenticator = authenticator(info);
+            Object bridge = bridgeResponse(response);
+            Bundle result = (Bundle) authenticatorMethod(authenticator, "getAuthToken",
+                    new Class<?>[] {
+                            Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                            android.accounts.Account.class, String.class, Bundle.class},
+                    new Object[] {bridge, account, authTokenType, request});
+            if (result != null && response != null) {
+                respond(response, result);
+            }
+        }
+
+        private void dispatchUpdateCredentials(Object response, android.accounts.Account account,
+                String authTokenType, Object options) throws Exception {
+            AuthenticatorInfo info = authenticatorForType(account.type);
+            if (info == null) {
+                Bundle result = new Bundle();
+                result.putInt(android.accounts.AccountManager.KEY_ERROR_CODE,
+                        android.accounts.AccountManager.ERROR_CODE_BAD_ARGUMENTS);
+                respond(response, result);
+                return;
+            }
+            Object authenticator = authenticator(info);
+            Object bridge = bridgeResponse(response);
+            Bundle result = (Bundle) authenticatorMethod(authenticator, "updateCredentials",
+                    new Class<?>[] {
+                            Class.forName("android.accounts.IAccountAuthenticatorResponse"),
+                            android.accounts.Account.class, String.class, Bundle.class},
+                    new Object[] {bridge, account, authTokenType, options});
+            if (result != null && response != null) {
+                respond(response, result);
+            }
+        }
+
+        private void dispatchSimple(Object response, String accountType, String methodName,
+                Class<?>[] types, Object[] args) throws Exception {
+            AuthenticatorInfo info = authenticatorForType(accountType);
+            if (info == null) {
+                respond(response, new Bundle());
+                return;
+            }
+            Object authenticator = authenticator(info);
+            args[0] = bridgeResponse(response);
+            Bundle result = (Bundle) authenticatorMethod(authenticator, methodName, types, args);
+            if (result != null && response != null) {
+                respond(response, result);
+            }
+        }
+
+        private static Object authenticatorMethod(Object authenticator, String name,
+                Class<?>[] types, Object[] args) throws Exception {
+            Class<?> iface = Class.forName("android.accounts.IAccountAuthenticator");
+            return iface.getMethod(name, types).invoke(authenticator, args);
+        }
+
+        private static Object authenticator(AuthenticatorInfo info) throws Exception {
+            Object cached = sAuthenticators.get(info.accountType);
+            if (cached != null) {
+                return cached;
+            }
+            android.app.Application application = android.app.ActivityThread.currentApplication();
+            if (application == null) {
+                throw new IllegalStateException("no application for authenticator "
+                        + info.serviceName);
+            }
+            Context context = application.createPackageContext(info.packageName,
+                    Context.CONTEXT_INCLUDE_CODE | Context.CONTEXT_IGNORE_SECURITY);
+            Class<?> serviceClass = Class.forName(info.serviceName, true,
+                    context.getClassLoader());
+            Object service = serviceClass.getDeclaredConstructor().newInstance();
+            Method attach = Class.forName("android.content.ContextWrapper")
+                    .getDeclaredMethod("attachBaseContext", Context.class);
+            attach.setAccessible(true);
+            attach.invoke(service, context);
+            serviceClass.getMethod("onCreate").invoke(service);
+            Intent intent = new Intent(android.accounts.AccountManager.ACTION_AUTHENTICATOR_INTENT);
+            Object binder = serviceClass.getMethod("onBind", Intent.class).invoke(service, intent);
+            if (binder == null) {
+                throw new IllegalStateException("authenticator returned no binder: "
+                        + info.serviceName);
+            }
+            Class<?> iface = Class.forName("android.accounts.IAccountAuthenticator");
+            Object result = iface.isInstance(binder) ? binder
+                    : Class.forName("android.accounts.IAccountAuthenticator$Stub")
+                            .getMethod("asInterface", android.os.IBinder.class)
+                            .invoke(null, binder);
+            sAuthenticators.put(info.accountType, result);
+            log("account: authenticator ready for " + info.accountType);
+            return result;
+        }
+
+        private static AuthenticatorInfo authenticatorForType(String accountType)
+                throws Exception {
+            for (AuthenticatorInfo info : authenticatorInfos()) {
+                if (info.accountType.equals(accountType)) {
+                    return info;
+                }
+            }
+            return null;
+        }
+
+        private static android.accounts.AuthenticatorDescription[] authenticatorTypes()
+                throws Exception {
+            java.util.List<AuthenticatorInfo> infos = authenticatorInfos();
+            android.accounts.AuthenticatorDescription[] result =
+                    new android.accounts.AuthenticatorDescription[infos.size()];
+            for (int i = 0; i < infos.size(); i++) {
+                AuthenticatorInfo info = infos.get(i);
+                result[i] = new android.accounts.AuthenticatorDescription(
+                        info.accountType, info.packageName, info.labelId, info.iconId,
+                        info.smallIconId, info.preferencesId, info.customTokens);
+            }
+            return result;
+        }
+
+        private static java.util.List<AuthenticatorInfo> authenticatorInfos() throws Exception {
+            if (sAuthenticatorInfos != null) {
+                return sAuthenticatorInfos;
+            }
+            java.util.ArrayList<AuthenticatorInfo> result = new java.util.ArrayList<>();
+            for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                if (entry.parsedPackage == null) {
+                    continue;
+                }
+                for (Object parsed : (List<?>) getFieldValue(entry.parsedPackage, "services")) {
+                    Object infoObject = getFieldValue(parsed, "info");
+                    // The raw parsed ServiceInfo usually has no meta-data
+                    // Bundle; PackageParser.generateServiceInfo loads it when
+                    // GET_META_DATA is requested, just like the real service.
+                    Object generated = generateComponentInfo("Service", parsed,
+                            0x00000080 /* GET_META_DATA */);
+                    if (generated != null) {
+                        infoObject = generated;
+                    }
+                    Bundle metaData = (Bundle) getFieldValue(infoObject, "metaData");
+                    if (metaData == null
+                            || !metaData.containsKey("android.accounts.AccountAuthenticator")) {
+                        continue;
+                    }
+                    int resource = metaData.getInt("android.accounts.AccountAuthenticator");
+                    AuthenticatorInfo info = readAuthenticator(entry, resource);
+                    if (info == null) {
+                        continue;
+                    }
+                    info.packageName = entry.packageName;
+                    info.serviceName = (String) getFieldValue(infoObject, "name");
+                    Object customTokens = metaData.get(
+                            "android.accounts.AccountAuthenticator.customTokens");
+                    info.customTokens = customTokens instanceof Boolean
+                            ? (Boolean) customTokens
+                            : customTokens instanceof Number
+                                    && ((Number) customTokens).intValue() != 0;
+                    boolean enabled = getFieldValue(infoObject, "enabled") instanceof Boolean
+                            ? (Boolean) getFieldValue(infoObject, "enabled") : true;
+                    if (enabled) {
+                        result.add(info);
+                    }
+                }
+            }
+            sAuthenticatorInfos = result;
+            return result;
+        }
+
+        private static AuthenticatorInfo readAuthenticator(
+                DroidletPackageRegistry.Entry entry, int resource) {
+            if (resource == 0) {
+                return null;
+            }
+            try {
+                Object resources = accountResources(entry);
+                Class<?> resourcesClass = Class.forName("android.content.res.Resources");
+                Object xml = resourcesClass.getMethod("getXml", int.class)
+                        .invoke(resources, resource);
+                Class<?> parserClass = Class.forName(
+                        "android.content.res.XmlResourceParser");
+                Method next = parserClass.getMethod("next");
+                Method getName = parserClass.getMethod("getName");
+                Method getAttributeValue = parserClass.getMethod(
+                        "getAttributeValue", String.class, String.class);
+                Method getAttributeResourceValue = parserClass.getMethod(
+                        "getAttributeResourceValue", String.class, String.class, int.class);
+                Method getAttributeBooleanValue = parserClass.getMethod(
+                        "getAttributeBooleanValue", String.class, String.class, boolean.class);
+                String ns = "http://schemas.android.com/apk/res/android";
+                for (int i = 0; i < 32; i++) {
+                    int event = ((Integer) next.invoke(xml)).intValue();
+                    if (event == 2 /* XmlPullParser.START_TAG */) {
+                        Object tag = getName.invoke(xml);
+                        if (!"account-authenticator".equals(tag)) {
+                            continue;
+                        }
+                        String type = (String) getAttributeValue.invoke(xml, ns,
+                                "accountType");
+                        if (type == null || type.isEmpty()) {
+                            return null;
+                        }
+                        AuthenticatorInfo info = new AuthenticatorInfo();
+                        info.accountType = type;
+                        info.labelId = ((Integer) getAttributeResourceValue
+                                .invoke(xml, ns, "label", 0)).intValue();
+                        info.iconId = ((Integer) getAttributeResourceValue
+                                .invoke(xml, ns, "icon", 0)).intValue();
+                        info.smallIconId = ((Integer) getAttributeResourceValue
+                                .invoke(xml, ns, "smallIcon", 0)).intValue();
+                        info.preferencesId = ((Integer) getAttributeResourceValue
+                                .invoke(xml, ns, "accountPreferences", 0)).intValue();
+                        info.customTokens = ((Boolean) getAttributeBooleanValue
+                                .invoke(xml, ns, "customTokens", false)).booleanValue();
+                        return info;
+                    }
+                    if (event == 1 /* XmlPullParser.END_DOCUMENT */) {
+                        break;
+                    }
+                }
+            } catch (Throwable t) {
+                log("account: unable to read authenticator for " + entry.packageName
+                        + ": " + t);
+            }
+            return null;
+        }
+
+        private static Object accountResources(DroidletPackageRegistry.Entry entry)
+                throws Exception {
+            Object cached = sAccountResources.get(entry.packageName);
+            if (cached != null) {
+                return cached;
+            }
+            Class<?> managerClass = Class.forName("android.content.res.AssetManager");
+            Object assets = managerClass.getDeclaredConstructor().newInstance();
+            managerClass.getMethod("addAssetPath", String.class)
+                    .invoke(assets, entry.apkPath);
+            Class<?> resourcesClass = Class.forName("android.content.res.Resources");
+            Object system = resourcesClass.getMethod("getSystem").invoke(null);
+            Object metrics = resourcesClass.getMethod("getDisplayMetrics").invoke(system);
+            Object configuration = resourcesClass.getMethod("getConfiguration")
+                    .invoke(system);
+            Object resources = resourcesClass.getConstructor(
+                    managerClass,
+                    Class.forName("android.util.DisplayMetrics"),
+                    Class.forName("android.content.res.Configuration"))
+                    .newInstance(assets, metrics, configuration);
+            sAccountResources.put(entry.packageName, resources);
+            return resources;
+        }
+
+        private static java.io.File accountFile() {
+            String data = System.getenv("ANDROID_DATA");
+            if (data == null || data.isEmpty()) {
+                data = "/tmp/droidlet-data";
+            }
+            return new java.io.File(data, "accounts/droidlet-accounts.properties");
+        }
+
+        private static void loadAccounts() {
+            if (sLoaded) {
+                return;
+            }
+            sLoaded = true;
+            java.io.File file = accountFile();
+            if (!file.isFile()) {
+                return;
+            }
+            java.util.Properties properties = new java.util.Properties();
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                properties.load(in);
+            } catch (Throwable t) {
+                log("account: unable to load " + file + ": " + t);
+                return;
+            }
+            int count = Integer.parseInt(properties.getProperty("count", "0"));
+            for (int i = 0; i < count; i++) {
+                String prefix = "account." + i + ".";
+                String name = properties.getProperty(prefix + "name");
+                String type = properties.getProperty(prefix + "type");
+                if (name == null || type == null) {
+                    continue;
+                }
+                AccountRecord record = new AccountRecord();
+                record.name = name;
+                record.type = type;
+                record.password = properties.getProperty(prefix + "password");
+                int userDataCount = Integer.parseInt(
+                        properties.getProperty(prefix + "userData.count", "0"));
+                for (int j = 0; j < userDataCount; j++) {
+                    String key = properties.getProperty(prefix + "userData." + j + ".key");
+                    if (key != null) {
+                        record.userData.put(key,
+                                properties.getProperty(prefix + "userData." + j + ".value"));
+                    }
+                }
+                int tokenCount = Integer.parseInt(
+                        properties.getProperty(prefix + "token.count", "0"));
+                for (int j = 0; j < tokenCount; j++) {
+                    String key = properties.getProperty(prefix + "token." + j + ".key");
+                    if (key != null) {
+                        record.tokens.put(key,
+                                properties.getProperty(prefix + "token." + j + ".value"));
+                    }
+                }
+                int visibilityCount = Integer.parseInt(
+                        properties.getProperty(prefix + "visibility.count", "0"));
+                for (int j = 0; j < visibilityCount; j++) {
+                    String key = properties.getProperty(prefix + "visibility." + j + ".key");
+                    if (key != null) {
+                        record.visibility.put(key, Integer.parseInt(properties.getProperty(
+                                prefix + "visibility." + j + ".value", "1")));
+                    }
+                }
+                sAccounts.put(accountKey(record), record);
+            }
+        }
+
+        private static void saveAccounts() {
+            java.io.File file = accountFile();
+            java.io.File parent = file.getParentFile();
+            if (parent != null) {
+                parent.mkdirs();
+            }
+            java.util.Properties properties = new java.util.Properties();
+            properties.setProperty("count", Integer.toString(sAccounts.size()));
+            int index = 0;
+            for (AccountRecord record : sAccounts.values()) {
+                String prefix = "account." + index + ".";
+                properties.setProperty(prefix + "name", record.name);
+                properties.setProperty(prefix + "type", record.type);
+                if (record.password != null) {
+                    properties.setProperty(prefix + "password", record.password);
+                }
+                int j = 0;
+                for (java.util.Map.Entry<String, String> entry : record.userData.entrySet()) {
+                    properties.setProperty(prefix + "userData." + j + ".key", entry.getKey());
+                    properties.setProperty(prefix + "userData." + j + ".value",
+                            entry.getValue() == null ? "" : entry.getValue());
+                    j++;
+                }
+                properties.setProperty(prefix + "userData.count", Integer.toString(j));
+                j = 0;
+                for (java.util.Map.Entry<String, String> entry : record.tokens.entrySet()) {
+                    properties.setProperty(prefix + "token." + j + ".key", entry.getKey());
+                    properties.setProperty(prefix + "token." + j + ".value",
+                            entry.getValue() == null ? "" : entry.getValue());
+                    j++;
+                }
+                properties.setProperty(prefix + "token.count", Integer.toString(j));
+                j = 0;
+                for (java.util.Map.Entry<String, Integer> entry : record.visibility.entrySet()) {
+                    properties.setProperty(prefix + "visibility." + j + ".key", entry.getKey());
+                    properties.setProperty(prefix + "visibility." + j + ".value",
+                            Integer.toString(entry.getValue()));
+                    j++;
+                }
+                properties.setProperty(prefix + "visibility.count", Integer.toString(j));
+                index++;
+            }
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                properties.store(out, "droidlet AccountManager store");
+            } catch (Throwable t) {
+                log("account: unable to save " + file + ": " + t);
+            }
         }
     }
 

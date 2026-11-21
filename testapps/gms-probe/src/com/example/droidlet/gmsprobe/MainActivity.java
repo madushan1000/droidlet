@@ -71,6 +71,7 @@ public class MainActivity extends Activity {
         reportAvailability();
 
         reportProvider();
+        reportAccounts();
 
         Intent intent = new Intent(GMS_SERVICE_ACTION);
         intent.setPackage(GMS_PACKAGE);
@@ -81,6 +82,23 @@ public class MainActivity extends Activity {
             Log.e(TAG, "bindService failed: " + t);
             Log.e(TAG, Log.getStackTraceString(t));
         }
+
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Intent settings = new Intent();
+                    settings.setComponent(new ComponentName(GMS_PACKAGE,
+                            "org.microg.gms.ui.MainSettingsActivity"));
+                    settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(settings);
+                    Log.i(TAG, "started microG settings");
+                } catch (Throwable t) {
+                    Log.e(TAG, "microG settings failed: " + t);
+                    Log.e(TAG, Log.getStackTraceString(t));
+                }
+            }
+        }, 3000);
 
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override
@@ -121,6 +139,28 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 Log.i(TAG, "gms signatures unavailable: " + t);
             }
+            try {
+                PackageInfo signing = pm.getPackageInfo(GMS_PACKAGE,
+                        PackageManager.GET_SIGNING_CERTIFICATES);
+                if (signing.signingInfo == null) {
+                    Log.i(TAG, "gms signingInfo: none");
+                } else {
+                    Signature[] history = signing.signingInfo
+                            .getSigningCertificateHistory();
+                    Log.i(TAG, "gms signingInfo multiple="
+                            + signing.signingInfo.hasMultipleSigners()
+                            + " history=" + (history == null ? 0 : history.length));
+                    if (history != null) {
+                        for (int i = 0; i < history.length; i++) {
+                            Log.i(TAG, "gms signingInfo[" + i + "] sha1="
+                                    + sha1(history[i].toByteArray())
+                                    + " sha256=" + sha256(history[i].toByteArray()));
+                        }
+                    }
+                }
+            } catch (Throwable t) {
+                Log.i(TAG, "gms signingInfo unavailable: " + t);
+            }
             int match = pm.checkSignatures(getPackageName(), GMS_PACKAGE);
             Log.i(TAG, "checkSignatures(probe, gms)=" + match);
         } catch (Throwable t) {
@@ -144,6 +184,38 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void reportAccounts() {
+        try {
+            android.accounts.AccountManager manager =
+                    android.accounts.AccountManager.get(this);
+            android.accounts.AuthenticatorDescription[] types =
+                    manager.getAuthenticatorTypes();
+            StringBuilder typeNames = new StringBuilder();
+            for (android.accounts.AuthenticatorDescription type : types) {
+                if (typeNames.length() > 0) {
+                    typeNames.append(',');
+                }
+                typeNames.append(type.type).append('@').append(type.packageName);
+            }
+            Log.i(TAG, "authenticator types: " + typeNames);
+
+            android.accounts.Account account =
+                    new android.accounts.Account("probe@example.invalid", "com.google");
+            boolean added = manager.addAccountExplicitly(account, "probe-password", null);
+            manager.setUserData(account, "probeKey", "probeValue");
+            manager.setAuthToken(account, "probeToken", "probe-token-value");
+            android.accounts.Account[] accounts = manager.getAccountsByType("com.google");
+            Log.i(TAG, "account added=" + added + " count=" + accounts.length
+                    + " userData=" + manager.getUserData(account, "probeKey")
+                    + " token=" + manager.peekAuthToken(account, "probeToken")
+                    + " password=" + manager.getPassword(account));
+            manager.removeAccountExplicitly(account);
+        } catch (Throwable t) {
+            Log.e(TAG, "AccountManager probe failed: " + t);
+            Log.e(TAG, Log.getStackTraceString(t));
+        }
+    }
+
     private void reportAvailability() {
         try {
             Context gms = createPackageContext(GMS_PACKAGE,
@@ -159,6 +231,20 @@ public class MainActivity extends Activity {
         } catch (Throwable t) {
             Log.e(TAG, "GoogleApiAvailability failed: " + t);
             Log.e(TAG, Log.getStackTraceString(t));
+        }
+    }
+
+    private static String sha1(byte[] data) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-1");
+            byte[] hash = digest.digest(data);
+            StringBuilder result = new StringBuilder(hash.length * 2);
+            for (byte b : hash) {
+                result.append(String.format("%02x", b & 0xff));
+            }
+            return result.toString();
+        } catch (Throwable t) {
+            return "error: " + t;
         }
     }
 

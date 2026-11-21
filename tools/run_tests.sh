@@ -589,15 +589,24 @@ MICROG_APP="$APK_DIR/GmsProbeApp.apk"
 if [ ! -f "$MICROG_PROVIDER" ] || [ ! -f "$MICROG_APP" ]; then
   echo "   skipped (GmsCore prebuilt or GmsProbeApp.apk missing)"
 else
+  # The probe now opens microG's Settings activity, so finishing the probe
+  # activity no longer ends the process.  End the bounded run with a script
+  # once the service bind, AccountManager probe and settings launch have run.
+  printf '9000 hover 10 10\n' > "$TMP/microg-input.txt"
   DROIDLET_APK="$MICROG_APP" \
   DROIDLET_MICROG_APK="$MICROG_PROVIDER" \
-    run_bounded microg --no-screenshot
+    run_bounded microg --no-screenshot --input-script "$TMP/microg-input.txt" \
+        --exit-after-script
   if ! grep -q "installed auxiliary package com.google.android.gms" "$RUN_LOG"; then
     fail "microg: GmsCore was not installed"
   elif ! grep -q "isGooglePlayServicesAvailable=0" "$RUN_LOG"; then
     fail "microg: GoogleApiAvailability did not report success"
   elif ! grep -q "gservices provider client=android.content.ContentProviderClient" "$RUN_LOG"; then
     fail "microg: gservices provider was not acquired"
+  elif ! grep -q "authenticator types: com.google@com.google.android.gms" "$RUN_LOG"; then
+    fail "microg: Google authenticator was not discovered"
+  elif ! grep -q "account added=true" "$RUN_LOG"; then
+    fail "microg: AccountManager did not store the probe account"
   elif ! grep -q "service connected: .*MeasurementService" "$RUN_LOG"; then
     fail "microg: GMS service did not bind"
   elif ! grep -q "IGmsServiceBroker" "$RUN_LOG"; then

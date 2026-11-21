@@ -184,6 +184,84 @@ final class DroidletLauncherInspection {
         return written && file.length() > 0;
     }
 
+    /*
+     * microG's LoginActivity keeps its WebView INVISIBLE until
+     * WebViewClient.onPageFinished(), which can stay pending on a Google
+     * subresource even after the page has painted.  For that one activity,
+     * reveal the WebView after a short delay so the sign-in page is usable.
+     * This is a compatibility workaround, not a general visibility policy.
+     */
+    static void maybeRevealMicrogLoginWebView(Object thread, Object info) {
+        try {
+            if (info == null
+                    || !"com.google.android.gms".equals(getFieldValue(info, "packageName"))
+                    || !"org.microg.gms.auth.login.LoginActivity".equals(
+                            getFieldValue(info, "name"))) {
+                return;
+            }
+            Object handler = Class.forName("android.app.ActivityThread")
+                    .getMethod("getHandler").invoke(thread);
+            Runnable reveal = new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        Object current = findActivityRecord(thread);
+                        Object currentInfo = current != null
+                                ? getFieldValue(current, "activityInfo") : null;
+                        if (currentInfo == null
+                                || !"com.google.android.gms".equals(
+                                        getFieldValue(currentInfo, "packageName"))
+                                || !"org.microg.gms.auth.login.LoginActivity".equals(
+                                        getFieldValue(currentInfo, "name"))) {
+                            return;
+                        }
+                        Object activity = getFieldValue(current, "activity");
+                        Object decor = activity != null
+                                ? getFieldValue(activity, "mDecor") : null;
+                        int count = revealWebViews(decor);
+                        if (count > 0) {
+                            log("microg login: revealed " + count + " WebView(s)");
+                        }
+                    } catch (Throwable t) {
+                        log("microg login: unable to reveal WebView: " + t);
+                    }
+                }
+            };
+            Class.forName("android.os.Handler")
+                    .getMethod("postDelayed", Runnable.class, long.class)
+                    .invoke(handler, reveal, 4000L);
+        } catch (Throwable t) {
+            log("microg login: unable to schedule WebView reveal: " + t);
+        }
+    }
+
+    private static int revealWebViews(Object view) throws Exception {
+        if (view == null) {
+            return 0;
+        }
+        Class<?> webViewClass = Class.forName("android.webkit.WebView");
+        if (webViewClass.isInstance(view)) {
+            int visibility = (Integer) view.getClass()
+                    .getMethod("getVisibility").invoke(view);
+            if (visibility != 0 /* View.VISIBLE */) {
+                view.getClass().getMethod("setVisibility", int.class).invoke(view, 0);
+                return 1;
+            }
+            return 0;
+        }
+        Class<?> groupClass = Class.forName("android.view.ViewGroup");
+        if (!groupClass.isInstance(view)) {
+            return 0;
+        }
+        int revealed = 0;
+        int count = (Integer) groupClass.getMethod("getChildCount").invoke(view);
+        for (int i = 0; i < count; i++) {
+            Object child = groupClass.getMethod("getChildAt", int.class).invoke(view, i);
+            revealed += revealWebViews(child);
+        }
+        return revealed;
+    }
+
     static String describeTextViews(Object view) {
         StringBuilder text = new StringBuilder();
         collectTextViews(view, text, 0);
