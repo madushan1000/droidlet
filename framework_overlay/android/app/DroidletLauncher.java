@@ -90,6 +90,10 @@ public final class DroidletLauncher {
     static int sActivityTheme;
     static String sApkPath;
     static String sNativeLibraryDir;
+    // Package name of the auxiliary WebView provider, or null when no provider
+    // is installed.  Gates FEATURE_WEBVIEW reporting and the webviewupdate
+    // service.
+    static String sWebViewProviderPackage;
     static String sLabel;
     static String sDataDir;
     static String sScreenshotPath;

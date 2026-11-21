@@ -29,6 +29,8 @@ import static android.app.DroidletLauncherStartup.*;
 final class DroidletLauncherInstall {
     private DroidletLauncherInstall() {}
 
+    private static boolean sWebViewHintLogged;
+
     static final class ManifestInfo {
         String packageName;
         String mainActivity;
@@ -152,8 +154,29 @@ final class DroidletLauncherInstall {
             case "android.software.home_screen":
             case "android.software.input_methods":
             case "android.software.live_wallpaper":
-            case "android.software.webview":
                 return true;
+            case "android.software.webview":
+                // Only advertise a WebView when an auxiliary provider package
+                // is actually installed.  Reporting it unconditionally makes
+                // `new WebView()` fail deep inside WebViewFactory with a
+                // misleading error.
+                if (sWebViewProviderPackage != null) {
+                    return true;
+                }
+                if (!sWebViewHintLogged) {
+                    sWebViewHintLogged = true;
+                    String root = System.getenv("ANDROID_ROOT");
+                    if (root != null) {
+                        File provider = new File(root,
+                                "share/droidlet/webview/webview.apk");
+                        if (provider.isFile()) {
+                            log("WebView provider is installed at " + provider
+                                    + " but not enabled; run with"
+                                    + " DROIDLET_WEBVIEW=1 (or --webview)");
+                        }
+                    }
+                }
+                return false;
             default:
                 return false;
         }
@@ -209,6 +232,26 @@ final class DroidletLauncherInstall {
         return null;
     }
 
+    /**
+     * Stable synthetic Android app uid for a package.  Android app ids live
+     * in [10000, 99999]; String.hashCode() is specified, so parent, children
+     * and prewarmed hosts all agree on the same value.
+     */
+    static int appUidForPackage(String packageName) {
+        return 10000 + Math.floorMod(packageName.hashCode(), 90000);
+    }
+
+    static void publishAppUid(String packageName) {
+        int uid = appUidForPackage(packageName);
+        try {
+            Class.forName("android.system.Os")
+                    .getMethod("setenv", String.class, String.class, boolean.class)
+                    .invoke(null, "DROIDLET_APP_UID", Integer.toString(uid), true);
+        } catch (Throwable t) {
+            log("unable to publish app uid: " + t);
+        }
+    }
+
     static void installApplication() throws Exception {
         File sourceApk = new File(sApkPath);
 
@@ -232,6 +275,13 @@ final class DroidletLauncherInstall {
                     "APK manifest has no MAIN/LAUNCHER activity: " + sourceApk);
         }
         sParsedPackage = parsed;
+
+        // Publish the synthetic app uid before anything can cache
+        // Process.myUid().  The native libcore getuid() shim reads this
+        // environment variable, so the framework identity (UserHandle,
+        // WebView's privileged-process check, uid comparisons) is an ordinary
+        // app uid instead of the host's SYSTEM_UID (1000).
+        publishAppUid(info.packageName);
 
         resolveComponent(info);
         sHasProcessServices = false;
@@ -327,6 +377,20 @@ final class DroidletLauncherInstall {
                         "activity not found in manifest: " + sPackageName + "/" + sClassName);
             }
         }
+
+        DroidletPackageRegistry.Entry primary = new DroidletPackageRegistry.Entry();
+        primary.packageName = sPackageName;
+        primary.apkPath = sApkPath;
+        primary.nativeLibraryDir = sNativeLibraryDir;
+        primary.dataDir = sDataDir;
+        primary.uid = appUidForPackage(sPackageName);
+        primary.targetSdk = sTargetSdk;
+        primary.minSdk = sMinSdk;
+        primary.parsedPackage = sParsedPackage;
+        primary.applicationInfo = sParsedApplicationInfo;
+        DroidletPackageRegistry.registerPrimary(primary);
+
+        DroidletPackageRegistry.installExtraPackages();
 
         log("installed " + sPackageName + " (" + sClassName + ", targetSdk=" + sTargetSdk
                 + ", minSdk=" + sMinSdk + ") from " + sourceApk + " to " + installDir);

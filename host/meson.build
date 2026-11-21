@@ -87,6 +87,9 @@ droidlet_host_perfetto_dep = declare_dependency(
 # --- NDK media stubs (libmediandk) ---------------------------------------
 subdir('media/ndk')
 
+# --- NDK audio stubs (libaaudio) -----------------------------------------
+subdir('audio/ndk')
+
 # --- NDK sensor stubs -----------------------------------------------------
 droidlet_host_sensors = static_library(
   'droidlet_host_sensors',

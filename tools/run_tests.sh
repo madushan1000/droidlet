@@ -452,8 +452,7 @@ fi
 
 # Android's standard liblog filter syntax, with tags and priorities.
 if ! DROIDLET_LOG_TAGS="HostComposer:V *:S" \
-    DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/filter.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$APK_DIR/HelloActivity.apk" >"$TMP/filter.log" 2>&1; then
   fail "liblog tag filter run"
 else
   if ! grep -q "HostComposer:" "$TMP/filter.log"; then
@@ -468,8 +467,7 @@ fi
 
 # The same expression through the standard ANDROID_LOG_TAGS variable.
 if ANDROID_LOG_TAGS="DroidletLauncher:V *:S" \
-    DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/filter-android.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$APK_DIR/HelloActivity.apk" >"$TMP/filter-android.log" 2>&1; then
   if ! grep -q "DroidletLauncher:" "$TMP/filter-android.log"; then
     fail "DroidletLauncher logs missing under ANDROID_LOG_TAGS"
   fi
@@ -485,8 +483,7 @@ fi
 # Shutdown fd accounting; the exit hook fails the process if the allowance is
 # exceeded.
 if DROIDLET_FAIL_ON_FD_LEAK=1 DROIDLET_FD_LEAK_ALLOWANCE=64 \
-    DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
-    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$DROIDLET_APK" >"$TMP/fd.log" 2>&1; then
+    timeout -k 5 40 "$RUN_APK" --exit-after-frame 2 "$APK_DIR/HelloActivity.apk" >"$TMP/fd.log" 2>&1; then
   if ! grep -q "exit: open fds=" "$TMP/fd.log"; then
     fail "fd accounting log missing"
   fi
@@ -520,7 +517,7 @@ else
     fail "jni fixture nativeLibraryDir missing"
   fi
   for lib in libjnifixture.so libjnidep.so; do
-    if [ ! -f "$WORKSPACE/android-data/app/com.example.droidlet.jnifixture/lib/x86_64/$lib" ]; then
+    if [ ! -f "$INSTALL_DIR/android-data/app/com.example.droidlet.jnifixture/lib/x86_64/$lib" ]; then
       fail "jni fixture did not extract $lib"
     fi
   done
@@ -552,6 +549,39 @@ else
   fi
 fi
 
+# WebView: optional because the Chromium provider is a downloaded prebuilt.
+echo "== webview"
+WEBVIEW_PROVIDER="$INSTALL_DIR/share/droidlet/webview/webview.apk"
+WEBVIEW_APP="$APK_DIR/WebViewApp.apk"
+if [ ! -f "$WEBVIEW_PROVIDER" ] || [ ! -f "$WEBVIEW_APP" ]; then
+  echo "   skipped (provider prebuilt or WebViewApp.apk missing)"
+else
+  DROIDLET_APK="$WEBVIEW_APP" \
+  DROIDLET_WEBVIEW_APK="$WEBVIEW_PROVIDER" \
+  DROIDLET_EXIT_AFTER_RESUME=1 \
+  DROIDLET_SCREENSHOT_DELAY_MS=6000 \
+    run_bounded webview --screenshot "$TMP/webview.png"
+  # Do not pipe convert into `grep -q`: grep exits on the first match and
+  # convert then dies from SIGPIPE, which `set -o pipefail` reports as a
+  # failure even though the color was found.
+  webview_histogram=$(convert "$TMP/webview.png" -format "%c" histogram:info:- 2>/dev/null ||
+      true)
+  if ! grep -q "WebView created" "$RUN_LOG"; then
+    fail "webview: WebView creation failed"
+  elif ! grep -q "droidlet webview" "$RUN_LOG" || ! grep -q "js-ok" "$RUN_LOG"; then
+    fail "webview: page content or JavaScript did not load"
+  elif ! grep -q "url after 2s=https://example.com/" "$RUN_LOG"; then
+    fail "webview: navigation URL was not reported"
+  elif ! grep -q "title=example.com" "$RUN_LOG"; then
+    fail "webview: page title was not reported"
+  else
+    case "$webview_histogram" in
+      *"#00AA00"*) echo "   ok" ;;
+      *) fail "webview: page content was not composited" ;;
+    esac
+  fi
+fi
+
 # OpenSL ES playback through the host libOpenSLES/libwilhelm.
 echo "== opensles smoke"
 if [ ! -x "$BUILD_DIR/droidlet/tests/opensles_smoke" ]; then
@@ -574,8 +604,8 @@ NATIVE_ACTIVITY_APK="$WORKSPACE/atl_test_apks/ndk_sample_endless_tunnel.apk"
 if [ -f "$NATIVE_ACTIVITY_APK" ]; then
   echo "== native activity metadata"
   native_log="$TMP/native-activity.log"
-  DROIDLET_APK="$NATIVE_ACTIVITY_APK" DROIDLET_EXIT_AFTER_RESUME=1 \
-    timeout -k 5 45 "$RUN_APK" --no-screenshot "$DROIDLET_APK" >"$native_log" 2>&1 || true
+  DROIDLET_EXIT_AFTER_RESUME=1 \
+    timeout -k 5 45 "$RUN_APK" --no-screenshot "$NATIVE_ACTIVITY_APK" >"$native_log" 2>&1 || true
   if ! grep -q "lib_name=game" "$native_log"; then
     fail "NativeActivity did not read android.app.lib_name"
   elif ! grep -q "lib/x86_64/libgame.so" "$native_log"; then

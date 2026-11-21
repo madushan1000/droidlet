@@ -230,7 +230,46 @@ media_status_t AMediaDrm_setPropertyByteArray(AMediaDrm*, const char*, const uin
     return kUnsupported;
 }
 
+AMediaFormat* AMediaCodec_getInputFormat(AMediaCodec*) {
+    return AMediaFormat_new();
+}
+
+media_status_t AMediaCodec_getName(AMediaCodec*, char** outName) {
+    if (outName != nullptr) {
+        *outName = nullptr;
+    }
+    return kUnsupported;
+}
+
+void AMediaCodec_releaseName(AMediaCodec*, char*) {}
+
+media_status_t AMediaCodec_setAsyncNotifyCallback(AMediaCodec*,
+        AMediaCodecOnAsyncNotifyCallback, void*) {
+    return kUnsupported;
+}
+
+media_status_t AImageReader_newWithUsage(int32_t, int32_t, int32_t, uint64_t,
+        int32_t, AImageReader** reader) {
+    if (reader != nullptr) {
+        *reader = nullptr;
+    }
+    return kUnsupported;
+}
+
+void AImageReader_delete(AImageReader*) {}
+
+media_status_t AImageReader_getWindow(AImageReader*, ANativeWindow** window) {
+    if (window != nullptr) {
+        *window = nullptr;
+    }
+    return kUnsupported;
+}
+
 media_status_t AImageReader_acquireNextImageAsync(AImageReader*, AImage**, int*) {
+    return kUnsupported;
+}
+
+media_status_t AImageReader_acquireLatestImageAsync(AImageReader*, AImage**, int*) {
     return kUnsupported;
 }
 
@@ -238,6 +277,57 @@ media_status_t AImageReader_setImageListener(AImageReader*, AImageReader_ImageLi
     return kUnsupported;
 }
 
+void AImage_delete(AImage*) {}
+
 void AImage_deleteAsync(AImage*, int) {}
+
+media_status_t AImage_getWidth(const AImage*, int32_t* width) {
+    if (width != nullptr) {
+        *width = 0;
+    }
+    return kUnsupported;
+}
+
+media_status_t AImage_getHeight(const AImage*, int32_t* height) {
+    if (height != nullptr) {
+        *height = 0;
+    }
+    return kUnsupported;
+}
+
+media_status_t AImage_getCropRect(const AImage*, AImageCropRect*) {
+    return kUnsupported;
+}
+
+media_status_t AImage_getHardwareBuffer(const AImage*, AHardwareBuffer** buffer) {
+    if (buffer != nullptr) {
+        *buffer = nullptr;
+    }
+    return kUnsupported;
+}
+
+/* MediaFormat key constants referenced by Chromium. */
+const char* AMEDIAFORMAT_KEY_BITRATE_MODE = "bitrate-mode";
+const char* AMEDIAFORMAT_KEY_BIT_RATE = "bitrate";
+const char* AMEDIAFORMAT_KEY_CHANNEL_COUNT = "channel-count";
+const char* AMEDIAFORMAT_KEY_COLOR_FORMAT = "color-format";
+const char* AMEDIAFORMAT_KEY_COLOR_RANGE = "color-range";
+const char* AMEDIAFORMAT_KEY_COLOR_STANDARD = "color-standard";
+const char* AMEDIAFORMAT_KEY_COLOR_TRANSFER = "color-transfer";
+const char* AMEDIAFORMAT_KEY_FRAME_RATE = "frame-rate";
+const char* AMEDIAFORMAT_KEY_HEIGHT = "height";
+const char* AMEDIAFORMAT_KEY_IS_ADTS = "is-adts";
+const char* AMEDIAFORMAT_KEY_I_FRAME_INTERVAL = "i-frame-interval";
+const char* AMEDIAFORMAT_KEY_LATENCY = "latency";
+const char* AMEDIAFORMAT_KEY_LEVEL = "level";
+const char* AMEDIAFORMAT_KEY_MAX_INPUT_SIZE = "max-input-size";
+const char* AMEDIAFORMAT_KEY_MIME = "mime";
+const char* AMEDIAFORMAT_KEY_PRIORITY = "priority";
+const char* AMEDIAFORMAT_KEY_PROFILE = "profile";
+const char* AMEDIAFORMAT_KEY_SAMPLE_RATE = "sample-rate";
+const char* AMEDIAFORMAT_KEY_SLICE_HEIGHT = "slice-height";
+const char* AMEDIAFORMAT_KEY_STRIDE = "stride";
+const char* AMEDIAFORMAT_KEY_TEMPORAL_LAYERING = "ts-schema";
+const char* AMEDIAFORMAT_KEY_WIDTH = "width";
 
 }  // extern "C"

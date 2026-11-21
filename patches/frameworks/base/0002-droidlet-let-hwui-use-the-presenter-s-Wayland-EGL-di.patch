@@ -1,0 +1,35 @@
+From ce080af3f91a5e9e2d9168148d12f3ef61534d74 Mon Sep 17 00:00:00 2001
+From: OpenCode Bot <opencode@example.com>
+Date: Sat, 21 Nov 2026 12:01:25 +0000
+Subject: [PATCH] droidlet: let hwui use the presenter's Wayland EGL display
+
+Chromium's WebView ANGLE draw functor acquires the embedder's native
+EGL context (EGL_ANGLE_external_context_and_surface).  That only works
+when hwui's render thread and ANGLE's native display resolve to the same
+EGLDisplay, so prefer the presenter's Wayland connection for the host
+render thread instead of opening a second one.
+---
+ libs/hwui/renderthread/EglManager.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/libs/hwui/renderthread/EglManager.cpp b/libs/hwui/renderthread/EglManager.cpp
+index a92a6a61c..67388391e 100644
+--- a/libs/hwui/renderthread/EglManager.cpp
++++ b/libs/hwui/renderthread/EglManager.cpp
+@@ -201,6 +201,16 @@ void EglManager::initialize() {
+         }
+     }
+ 
++    // Match the host EGL bridge's display.  Chromium's ANGLE draw functor
++    // acquires the embedder's native EGL context, which requires both the
++    // render thread and ANGLE's native display to be the same EGLDisplay.
++    if (getPlatformDisplay != nullptr && mEglDisplay == EGL_NO_DISPLAY &&
++            droidlet::waylandHostInit() && droidlet::waylandHostDisplay() != nullptr) {
++        mEglDisplay = getPlatformDisplay(
++                EGL_PLATFORM_WAYLAND_KHR, droidlet::waylandHostDisplay(), nullptr);
++        mWaylandEgl = mEglDisplay != EGL_NO_DISPLAY;
++    }
++
+     if (getPlatformDisplay != nullptr && mEglDisplay == EGL_NO_DISPLAY &&
+             tryWaylandFirst && std::getenv("WAYLAND_DISPLAY") != nullptr &&
+             ensureWaylandCompositor()) {

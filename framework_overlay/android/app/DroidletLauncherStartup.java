@@ -266,6 +266,7 @@ final class DroidletLauncherStartup {
 
         sAppInfo = appInfo;
         sActivityInfo = activityInfo;
+        DroidletPackageRegistry.updatePrimaryApplicationInfo(appInfo);
         if (sServiceInfo != null) {
             setField(sServiceInfo, "applicationInfo", appInfo);
         }
@@ -278,10 +279,29 @@ final class DroidletLauncherStartup {
             return;
         }
         List<?> providers = (List<?>) getFieldValue(sParsedPackage, "providers");
+        final String currentProcess = sProcessName != null && !sProcessName.isEmpty()
+                ? sProcessName : sPackageName;
         for (Object provider : providers) {
             Object info = getFieldValue(provider, "info");
             if (info == null) {
                 continue;
+            }
+            // ActivityManager only instantiates providers whose android:process
+            // matches the process it is starting.  A service host or other
+            // secondary process must not run the main process's providers
+            // (Chromium's LicenseContentProvider would otherwise initialize
+            // PathUtils in the sandboxed renderer).
+            String providerProcess = (String) getFieldValue(info, "processName");
+            if (providerProcess != null && !providerProcess.isEmpty()) {
+                if (providerProcess.startsWith(":")) {
+                    providerProcess = sPackageName + providerProcess;
+                }
+                if (!providerProcess.equals(currentProcess)) {
+                    log("provider: skipping " + getFieldValue(info, "authority")
+                            + " for process " + providerProcess
+                            + " (current " + currentProcess + ")");
+                    continue;
+                }
             }
             setField(info, "applicationInfo", appInfo);
             if (getFieldValue(info, "enabled") == Boolean.FALSE) {
@@ -525,6 +545,12 @@ final class DroidletLauncherStartup {
                 "android.accounts.IAccountManager", new AccountManagerHandler());
         registerLocalService("appops",
                 "com.android.internal.app.IAppOpsService", new AppOpsHandler());
+        if (sWebViewProviderPackage != null) {
+            registerLocalService("webviewupdate",
+                    "android.webkit.IWebViewUpdateService",
+                    new WebViewUpdateServiceHandler());
+            log("registered WebView provider " + sWebViewProviderPackage);
+        }
 
         log("registered local binder services for " + sPackageName + "/" + sClassName);
     }

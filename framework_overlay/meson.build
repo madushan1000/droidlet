@@ -17,6 +17,7 @@ framework_overlay_classes = jar(
     'android/app/DroidletLauncherInspection.java',
     'android/app/DroidletLauncherInstall.java',
     'android/app/DroidletLauncherJobs.java',
+    'android/app/DroidletPackageRegistry.java',
     'android/app/DroidletLauncherServices.java',
     'android/app/DroidletLauncherStartup.java',
     'android/app/DroidletLauncherSystemServices.java',
@@ -25,6 +26,7 @@ framework_overlay_classes = jar(
     'android/security/DroidletKeyStoreBCWorkaroundProvider.java',
     'android/security/DroidletKeyStoreProvider.java',
     'android/window/WindowExtensionsHelper.java',
+    'android/webkit/WebViewDelegate.java',
   ),
   java_args: [
     '-source', '21',

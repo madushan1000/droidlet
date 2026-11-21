@@ -1,0 +1,116 @@
+From 05aa5615071e94dea6822394609437d3ac7d35d8 Mon Sep 17 00:00:00 2001
+From: OpenCode Bot <opencode@example.com>
+Date: Sat, 21 Nov 2026 11:08:52 +0000
+Subject: [PATCH] droidlet: map /data/local/tmp under ANDROID_DATA for Java
+ file APIs
+
+---
+ luni/src/main/native/libcore_io_Linux.cpp | 61 +++++++++++++++++++++--
+ 1 file changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/luni/src/main/native/libcore_io_Linux.cpp b/luni/src/main/native/libcore_io_Linux.cpp
+index 7b3d731..e4c473d 100644
+--- a/luni/src/main/native/libcore_io_Linux.cpp
++++ b/luni/src/main/native/libcore_io_Linux.cpp
+@@ -20,6 +20,7 @@
+ #include <errno.h>
+ #include <dlfcn.h>
+ #include <fcntl.h>
++#include <limits.h>
+ #include <ifaddrs.h>
+ #include <linux/rtnetlink.h>
+ #include <net/if.h>
+@@ -813,14 +814,45 @@ static bool javaSocketAddressToSockaddr(
+     return false;
+ }
+ 
++
++/*
++ * droidlet: Java file APIs read /data/local/tmp for device-side debug files
++ * (notably Chromium's webview-command-line).  The host has no /data tree, so
++ * map that one directory under ANDROID_DATA.  Native bionic code gets the
++ * same mapping from libc_bio.
++ */
++static const char* droidletTranslateDataPath(const char* path, char* buffer,
++                                             size_t bufferSize) {
++    if (path == nullptr) {
++        return path;
++    }
++    const char* data = getenv("ANDROID_DATA");
++    if (data == nullptr || data[0] == '\0' || strcmp(data, "/data") == 0) {
++        return path;
++    }
++    static constexpr char kPrefix[] = "/data/local/tmp";
++    constexpr size_t kPrefixLength = sizeof(kPrefix) - 1;
++    if (strncmp(path, kPrefix, kPrefixLength) != 0) {
++        return path;
++    }
++    if (path[kPrefixLength] != '\0' && path[kPrefixLength] != '/') {
++        return path;
++    }
++    snprintf(buffer, bufferSize, "%s/local/tmp%s", data, path + kPrefixLength);
++    return buffer;
++}
++
+ static jobject doStat(JNIEnv* env, jstring javaPath, bool isLstat) {
+     ScopedUtfChars path(env, javaPath);
+     if (path.c_str() == NULL) {
+         return NULL;
+     }
+     struct stat64 sb;
+-    int rc = isLstat ? TEMP_FAILURE_RETRY(lstat64(path.c_str(), &sb))
+-                     : TEMP_FAILURE_RETRY(stat64(path.c_str(), &sb));
++    char translated[PATH_MAX];
++    const char* resolved =
++            droidletTranslateDataPath(path.c_str(), translated, sizeof(translated));
++    int rc = isLstat ? TEMP_FAILURE_RETRY(lstat64(resolved, &sb))
++                     : TEMP_FAILURE_RETRY(stat64(resolved, &sb));
+     if (rc == -1) {
+         throwErrnoException(env, isLstat ? "lstat" : "stat");
+         return NULL;
+@@ -1049,7 +1081,10 @@ static jboolean Linux_access(JNIEnv* env, jobject, jstring javaPath, jint mode)
+     if (path.c_str() == NULL) {
+         return JNI_FALSE;
+     }
+-    int rc = TEMP_FAILURE_RETRY(access(path.c_str(), mode));
++    char translated[PATH_MAX];
++    const char* resolved =
++            droidletTranslateDataPath(path.c_str(), translated, sizeof(translated));
++    int rc = TEMP_FAILURE_RETRY(access(resolved, mode));
+     if (rc == -1) {
+         throwErrnoException(env, "access");
+     }
+@@ -1631,6 +1666,20 @@ static jint Linux_nativeGettid() {
+ }
+ 
+ static jint Linux_nativeGetuid() {
++    // droidlet: apps run as the host user but need a distinct Android
++    // identity.  DroidletLauncher publishes the package's synthetic app uid in
++    // DROIDLET_APP_UID before the framework starts, so Process.myUid() (which
++    // is implemented as Os.getuid()) matches ApplicationInfo.uid.  The real
++    // file-system identity stays the host uid; this is a compatibility
++    // mapping, not a sandbox.
++    const char* appUid = getenv("DROIDLET_APP_UID");
++    if (appUid != nullptr && appUid[0] != '\0') {
++        char* end = nullptr;
++        long value = strtol(appUid, &end, 10);
++        if (end != appUid && *end == '\0' && value > 0 && value < 1000000) {
++            return static_cast<jint>(value);
++        }
++    }
+     return getuid();
+ }
+ 
+@@ -2012,7 +2061,11 @@ static jobject Linux_open(JNIEnv* env, jobject, jstring javaPath, jint flags, ji
+     if (path.c_str() == NULL) {
+         return NULL;
+     }
+-    int fd = throwIfMinusOne(env, "open", TEMP_FAILURE_RETRY(open(path.c_str(), flags, mode)));
++    char translated[PATH_MAX];
++    const char* resolved =
++            droidletTranslateDataPath(path.c_str(), translated, sizeof(translated));
++    int fd = throwIfMinusOne(env, "open",
++            TEMP_FAILURE_RETRY(open(resolved, flags, mode)));
+     return createFileDescriptorIfOpen(env, fd);
+ }
+ 

@@ -427,6 +427,17 @@ bool ensureLocked() {
             return true;
         }
     }
+    // Prefer the presenter's Wayland connection even when zero-copy
+    // subsurfaces were not requested.  Chromium/ANGLE acquires the embedder's
+    // native EGL context for the WebView draw functor, and that only works
+    // when both sides use the same EGLDisplay.
+    if (gState.eglDisplay == EGL_NO_DISPLAY && getPlatformDisplay != nullptr &&
+            droidlet::waylandHostInit() && droidlet::waylandHostDisplay() != nullptr) {
+        gState.eglDisplay = getPlatformDisplay(
+                EGL_PLATFORM_WAYLAND_KHR, droidlet::waylandHostDisplay(), nullptr);
+        gState.waylandEgl = gState.eglDisplay != EGL_NO_DISPLAY;
+    }
+
     const char* platform = std::getenv("DROIDLET_EGL_PLATFORM");
     const bool forceWayland = platform != nullptr && std::strcmp(platform, "wayland") == 0;
     const bool forceX11 = platform != nullptr && std::strcmp(platform, "x11") == 0;
@@ -566,8 +577,14 @@ bool copyToWindow(const ManagedSurface& managed, const std::vector<uint8_t>& pix
 
 }  // namespace
 
+bool hostEglOwnsDisplay(EGLDisplay display) {
+    std::lock_guard lock(gState.mutex);
+    return display != EGL_NO_DISPLAY && display == gState.eglDisplay;
+}
+
 EGLDisplay hostEglGetDisplay(EGLNativeDisplayType) {
     std::lock_guard lock(gState.mutex);
+
     if (ensureLocked()) {
         return gState.eglDisplay;
     }
@@ -984,6 +1001,18 @@ extern "C" {
 __attribute__((visibility("default")))
 EGLDisplay bionic_eglGetDisplay(EGLNativeDisplayType nativeDisplay);
 __attribute__((visibility("default")))
+EGLDisplay bionic_eglGetPlatformDisplay(EGLenum platform, void* nativeDisplay,
+                                        const EGLAttrib* attribList);
+__attribute__((visibility("default")))
+EGLDisplay bionic_eglGetPlatformDisplayEXT(EGLenum platform, void* nativeDisplay,
+                                           const EGLint* attribList);
+__attribute__((visibility("default")))
+EGLBoolean bionic_eglGetConfigs(EGLDisplay display, EGLConfig* configs, EGLint configSize,
+                                EGLint* numConfig);
+__attribute__((visibility("default")))
+EGLBoolean bionic_eglGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLint attribute,
+                                     EGLint* value);
+__attribute__((visibility("default")))
 EGLBoolean bionic_eglChooseConfig(EGLDisplay display, const EGLint* attribList,
                                   EGLConfig* configs, EGLint configSize,
                                   EGLint* numConfig);
@@ -1042,8 +1071,20 @@ void* bionic_eglGetProcAddress(const char* procName) {
     if (std::strcmp(procName, "eglGetDisplay") == 0) {
         return reinterpret_cast<void*>(&bionic_eglGetDisplay);
     }
+    if (std::strcmp(procName, "eglGetPlatformDisplay") == 0) {
+        return reinterpret_cast<void*>(&bionic_eglGetPlatformDisplay);
+    }
+    if (std::strcmp(procName, "eglGetPlatformDisplayEXT") == 0) {
+        return reinterpret_cast<void*>(&bionic_eglGetPlatformDisplayEXT);
+    }
     if (std::strcmp(procName, "eglChooseConfig") == 0) {
         return reinterpret_cast<void*>(&bionic_eglChooseConfig);
+    }
+    if (std::strcmp(procName, "eglGetConfigs") == 0) {
+        return reinterpret_cast<void*>(&bionic_eglGetConfigs);
+    }
+    if (std::strcmp(procName, "eglGetConfigAttrib") == 0) {
+        return reinterpret_cast<void*>(&bionic_eglGetConfigAttrib);
     }
     if (std::strcmp(procName, "eglCreateWindowSurface") == 0) {
         return reinterpret_cast<void*>(&bionic_eglCreateWindowSurface);
@@ -1075,6 +1116,52 @@ void* bionic_eglGetProcAddress(const char* procName) {
 __attribute__((visibility("default")))
 EGLDisplay bionic_eglGetDisplay(EGLNativeDisplayType nativeDisplay) {
     return android::hostEglGetDisplay(nativeDisplay);
+}
+
+/*
+ * Chromium asks for EGL_PLATFORM_ANDROID_KHR (or ANGLE) through the platform
+ * display entry points.  Mesa has no Android platform, and its Wayland
+ * display exposes no pbuffer configs; use the same host bridge display the
+ * rest of droidlet uses so pbuffer requests are rewritten and emulated.
+ */
+__attribute__((visibility("default")))
+EGLDisplay bionic_eglGetPlatformDisplay(EGLenum platform, void* nativeDisplay,
+                                        const EGLAttrib* attribList) {
+    (void)platform;
+    (void)attribList;
+    return android::hostEglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(nativeDisplay));
+}
+
+__attribute__((visibility("default")))
+EGLDisplay bionic_eglGetPlatformDisplayEXT(EGLenum platform, void* nativeDisplay,
+                                           const EGLint* attribList) {
+    (void)platform;
+    (void)attribList;
+    return android::hostEglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(nativeDisplay));
+}
+
+__attribute__((visibility("default")))
+EGLBoolean bionic_eglGetConfigs(EGLDisplay display, EGLConfig* configs, EGLint configSize,
+                                EGLint* numConfig) {
+    return eglGetConfigs(display, configs, configSize, numConfig);
+}
+
+/*
+ * ANGLE's GL backend enumerates the native configs and filters them itself
+ * instead of relying on eglChooseConfig.  The host Wayland platform only
+ * reports EGL_WINDOW_BIT configs, so advertise EGL_PBUFFER_BIT as well:
+ * hostEglCreatePbufferSurface() emulates pbuffers with unmapped Wayland
+ * window surfaces on the same display.
+ */
+__attribute__((visibility("default")))
+EGLBoolean bionic_eglGetConfigAttrib(EGLDisplay display, EGLConfig config, EGLint attribute,
+                                     EGLint* value) {
+    EGLBoolean result = eglGetConfigAttrib(display, config, attribute, value);
+    if (result == EGL_TRUE && attribute == EGL_SURFACE_TYPE && value != nullptr &&
+            android::hostEglOwnsDisplay(display)) {
+        *value |= EGL_PBUFFER_BIT;
+    }
+    return result;
 }
 
 __attribute__((visibility("default")))

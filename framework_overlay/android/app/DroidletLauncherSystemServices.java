@@ -28,6 +28,57 @@ import static android.app.DroidletLauncherStartup.*;
 final class DroidletLauncherSystemServices {
     private DroidletLauncherSystemServices() {}
 
+    /**
+     * Local implementation of the WebView update service.  WebViewFactory
+     * resolves it through ServiceManager ("webviewupdate"), waits for the
+     * provider, then loads the provider package through PackageManager.  There
+     * is exactly one provider: the auxiliary package installed by
+     * DroidletPackageRegistry.
+     */
+    static final class WebViewUpdateServiceHandler implements InvocationHandler {
+        @Override
+        public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            String name = method.getName();
+            if ("waitForAndGetProvider".equals(name)) {
+                return new android.webkit.WebViewProviderResponse(
+                        (android.content.pm.PackageInfo) webViewProviderPackageInfo(),
+                        0 /* LIBLOAD_SUCCESS */);
+            }
+            if ("getCurrentWebViewPackage".equals(name)) {
+                return webViewProviderPackageInfo();
+            }
+            if ("getCurrentWebViewPackageName".equals(name)
+                    || "changeProviderAndSetting".equals(name)) {
+                return sWebViewProviderPackage;
+            }
+            if ("getValidWebViewPackages".equals(name)
+                    || "getAllWebViewPackages".equals(name)) {
+                return new android.webkit.WebViewProviderInfo[] {
+                        new android.webkit.WebViewProviderInfo(
+                                sWebViewProviderPackage, "droidlet WebView", true, true, null)
+                };
+            }
+            if ("getDefaultWebViewPackage".equals(name)) {
+                return new android.webkit.WebViewProviderInfo(
+                        sWebViewProviderPackage, "droidlet WebView", true, true, null);
+            }
+            return defaultValue(method.getReturnType());
+        }
+
+        private static Object webViewProviderPackageInfo() throws Exception {
+            DroidletPackageRegistry.Entry entry =
+                    DroidletPackageRegistry.find(sWebViewProviderPackage);
+            if (entry == null) {
+                return null;
+            }
+            int flags = 0x00000400 /* GET_SHARED_LIBRARY_FILES */
+                    | 0x00000040 /* GET_SIGNATURES */
+                    | 0x00000080 /* GET_META_DATA */
+                    | 0x00002000 /* MATCH_UNINSTALLED_PACKAGES */;
+            return DroidletPackageRegistry.makePackageInfo(entry, flags);
+        }
+    }
+
     static final class UserManagerHandler implements InvocationHandler {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) {

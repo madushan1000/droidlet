@@ -62,3 +62,14 @@ framework_res_apk = custom_target(
   install: true,
   install_dir: 'framework',
 )
+
+# Optional WebView provider.  The APK is a large, downloaded AOSP/Chromium
+# artifact (see prebuilts/webview/README.md); install it only when present so
+# a plain checkout still builds and installs.
+prebuilts_fs = import('fs')
+if prebuilts_fs.exists('webview/webview.apk')
+  install_data(
+    'webview/webview.apk',
+    install_dir: get_option('datadir') / 'droidlet/webview',
+  )
+endif

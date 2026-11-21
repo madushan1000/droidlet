@@ -130,6 +130,7 @@ subdir('hardware/interfaces/graphics/composer/aidl')
 subdir('frameworks/native/libs/tonemap')
 subdir('frameworks/native/libs/shaders')
 subdir('frameworks/base/libs/hwui')
+subdir('droidlet/host/webview')
 subdir('frameworks/base/native/graphics/jni')
 
 subdir('external/sqlite')

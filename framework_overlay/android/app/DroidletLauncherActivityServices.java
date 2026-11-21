@@ -216,8 +216,9 @@ final class DroidletLauncherActivityServices {
             String name = method.getName();
             if ("getApplicationInfo".equals(name)) {
                 String pkg = (String) args[0];
-                if (sPackageName.equals(pkg)) {
-                    return sAppInfo;
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                if (entry != null) {
+                    return entry.applicationInfo;
                 }
                 return null;
             }
@@ -226,9 +227,10 @@ final class DroidletLauncherActivityServices {
                 if ("getPackageInfoVersioned".equals(name)) {
                     pkg = componentField(args[0], "getPackageName");
                 }
-                if (sPackageName.equals(pkg)) {
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                if (entry != null) {
                     long flags = args.length > 1 ? (Long) args[1] : 0L;
-                    return makePackageInfo((int) flags);
+                    return DroidletPackageRegistry.makePackageInfo(entry, (int) flags);
                 }
                 if ("android".equals(pkg)) {
                     // NewPipe's OkHttp dispatcher asks for the framework
@@ -243,9 +245,11 @@ final class DroidletLauncherActivityServices {
             if ("getActivityInfo".equals(name)) {
                 String pkg = componentField(args[0], "getPackageName");
                 String componentClass = componentField(args[0], "getClassName");
-                if (sPackageName.equals(pkg)) {
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                if (entry != null) {
                     long flags = args.length > 1 ? (Long) args[1] : 0L;
-                    Object parsed = findParsedActivityComponent(sParsedPackage, componentClass);
+                    Object parsed = findParsedActivityComponent(entry.parsedPackage,
+                            componentClass);
                     if (parsed != null) {
                         // NativeActivity reads android.app.lib_name from
                         // ActivityInfo.metaData, so generate the public info
@@ -262,7 +266,7 @@ final class DroidletLauncherActivityServices {
                         }
                         return generated;
                     }
-                    if (sClassName.equals(componentClass)) {
+                    if (entry.primary && sClassName.equals(componentClass)) {
                         return sActivityInfo;
                     }
                 }
@@ -272,36 +276,50 @@ final class DroidletLauncherActivityServices {
                     || "getReceiverInfo".equals(name)) {
                 String pkg = componentField(args[0], "getPackageName");
                 String componentClass = componentField(args[0], "getClassName");
-                if (!sPackageName.equals(pkg)) {
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                if (entry == null) {
                     return null;
                 }
                 long flags = args.length > 1 ? (Long) args[1] : 0L;
                 if ("getServiceInfo".equals(name)) {
                     return generateComponentInfo("Service",
-                            findParsedService(sParsedPackage, componentClass), (int) flags);
+                            findParsedService(entry.parsedPackage, componentClass), (int) flags);
                 }
                 if ("getProviderInfo".equals(name)) {
                     return generateComponentInfo("Provider",
-                            findParsedProvider(sParsedPackage, componentClass), (int) flags);
+                            findParsedProvider(entry.parsedPackage, componentClass), (int) flags);
                 }
                 return generateComponentInfo("Activity",
-                        findParsedReceiver(sParsedPackage, componentClass), (int) flags);
+                        findParsedReceiver(entry.parsedPackage, componentClass), (int) flags);
             }
             if ("resolveContentProvider".equals(name)
                     || "resolveContentProviderForUid".equals(name)) {
                 String authority = (String) args[0];
                 long flags = args.length > 1 ? (Long) args[1] : 0L;
-                return generateComponentInfo("Provider",
-                        findParsedProviderByAuthority(sParsedPackage, authority), (int) flags);
+                for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                    Object info = generateComponentInfo("Provider",
+                            findParsedProviderByAuthority(entry.parsedPackage, authority),
+                            (int) flags);
+                    if (info != null) {
+                        return info;
+                    }
+                }
+                return null;
             }
             if ("queryContentProviders".equals(name)) {
                 long flags = (Long) args[2];
                 ArrayList<Object> list = new ArrayList<>();
-                List<?> providers = (List<?>) getFieldValue(sParsedPackage, "providers");
-                for (Object provider : providers) {
-                    Object info = generateComponentInfo("Provider", provider, (int) flags);
-                    if (info != null) {
-                        list.add(info);
+                for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                    Object parsed = entry.parsedPackage;
+                    if (parsed == null) {
+                        continue;
+                    }
+                    List<?> providers = (List<?>) getFieldValue(parsed, "providers");
+                    for (Object provider : providers) {
+                        Object info = generateComponentInfo("Provider", provider, (int) flags);
+                        if (info != null) {
+                            list.add(info);
+                        }
                     }
                 }
                 return Class.forName("android.content.pm.ParceledListSlice")
@@ -310,14 +328,17 @@ final class DroidletLauncherActivityServices {
             if ("getInstalledPackages".equals(name)) {
                 long flags = (Long) args[0];
                 ArrayList<Object> list = new ArrayList<>();
-                list.add(makePackageInfo((int) flags));
+                for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                    list.add(DroidletPackageRegistry.makePackageInfo(entry, (int) flags));
+                }
                 return Class.forName("android.content.pm.PackageInfoList")
                         .getConstructor(List.class).newInstance(list);
             }
             if ("getInstalledApplications".equals(name)) {
-                long flags = (Long) args[0];
                 ArrayList<Object> list = new ArrayList<>();
-                list.add(sAppInfo);
+                for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                    list.add(entry.applicationInfo);
+                }
                 return Class.forName("android.content.pm.ParceledListSlice")
                         .getConstructor(List.class).newInstance(list);
             }
@@ -341,16 +362,45 @@ final class DroidletLauncherActivityServices {
             }
             if ("getPackagesForUid".equals(name)) {
                 int uid = (Integer) args[0];
-                if (uid == sUid || uid == 1000 || uid == 0) {
-                    return new String[] {sPackageName};
+                ArrayList<String> packages = new ArrayList<>();
+                for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                    if (entry.uid == uid) {
+                        packages.add(entry.packageName);
+                    }
                 }
-                return null;
+                if (packages.isEmpty() && (uid == 1000 || uid == 0)) {
+                    // The host itself and the framework are not registry
+                    // packages; keep the historical answer for them.
+                    packages.add(sPackageName);
+                }
+                return packages.isEmpty() ? null : packages.toArray(new String[0]);
             }
             if ("getNamesForUids".equals(name)) {
-                return new String[] {sPackageName};
+                int[] uids = (int[]) args[0];
+                String[] names = new String[uids.length];
+                for (int i = 0; i < uids.length; i++) {
+                    for (DroidletPackageRegistry.Entry entry
+                            : DroidletPackageRegistry.entries()) {
+                        if (entry.uid == uids[i]) {
+                            names[i] = entry.packageName;
+                            break;
+                        }
+                    }
+                    if (names[i] == null && uids[i] == 1000) {
+                        names[i] = "android";
+                    }
+                }
+                return names;
+            }
+            if ("getPackageUid".equals(name)) {
+                String pkg = (String) args[0];
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                return entry != null ? entry.uid : -1;
             }
             if ("getTargetSdkVersion".equals(name)) {
-                return sTargetSdk;
+                String pkg = (String) args[0];
+                DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+                return entry != null ? entry.targetSdk : sTargetSdk;
             }
             if ("checkPermission".equals(name)
                     || "checkUidPermission".equals(name)
@@ -362,14 +412,14 @@ final class DroidletLauncherActivityServices {
             }
             if ("isPackageAvailable".equals(name)) {
                 String pkg = (String) args[0];
-                return sPackageName.equals(pkg);
+                return DroidletPackageRegistry.find(pkg) != null;
             }
             if ("getPackageInstaller".equals(name)) {
                 return packageInstaller();
             }
             if ("getInstallSourceInfo".equals(name)) {
                 String pkg = (String) args[0];
-                if (!sPackageName.equals(pkg)) {
+                if (DroidletPackageRegistry.find(pkg) == null) {
                     return null;
                 }
                 try {
@@ -406,21 +456,29 @@ final class DroidletLauncherActivityServices {
                 explicitClass = componentField(component, "getClassName");
             }
 
-            List<?> items = (List<?>) getFieldValue(sParsedPackage, listField);
-            for (Object item : items) {
-                Object info = getFieldValue(item, "info");
-                String className = (String) getFieldValue(info, "name");
-                if (explicitClass != null) {
-                    if (sPackageName.equals(explicitPkg) && explicitClass.equals(className)) {
-                        results.add(makeResolveInfo(info, null, componentKey));
-                    }
+            for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+                if (entry.parsedPackage == null) {
                     continue;
                 }
-                List<?> filters = (List<?>) getFieldValue(item, "intents");
-                for (Object filter : filters) {
-                    if (intentFilterMatches(filter, intent)) {
-                        results.add(makeResolveInfo(info, filter, componentKey));
-                        break;
+                if (explicitPkg != null && !explicitPkg.equals(entry.packageName)) {
+                    continue;
+                }
+                List<?> items = (List<?>) getFieldValue(entry.parsedPackage, listField);
+                for (Object item : items) {
+                    Object info = getFieldValue(item, "info");
+                    String className = (String) getFieldValue(info, "name");
+                    if (explicitClass != null) {
+                        if (explicitClass.equals(className)) {
+                            results.add(makeResolveInfo(info, null, componentKey));
+                        }
+                        continue;
+                    }
+                    List<?> filters = (List<?>) getFieldValue(item, "intents");
+                    for (Object filter : filters) {
+                        if (intentFilterMatches(filter, intent)) {
+                            results.add(makeResolveInfo(info, filter, componentKey));
+                            break;
+                        }
                     }
                 }
             }
@@ -477,47 +535,6 @@ final class DroidletLauncherActivityServices {
             return info;
         }
 
-        private Object makePackageInfo(int flags) throws Exception {
-            if (sParsedPackage != null) {
-                try {
-                    Class<?> parserClass = Class.forName("android.content.pm.PackageParser");
-                    Class<?> pkgClass = Class.forName("android.content.pm.PackageParser$Package");
-                    Class<?> stateClass =
-                            Class.forName("android.content.pm.pkg.FrameworkPackageUserState");
-                    Object state = stateClass.getField("DEFAULT").get(null);
-                    Method generate = parserClass.getMethod("generatePackageInfo",
-                            pkgClass, int[].class, int.class, long.class, long.class,
-                            Set.class, stateClass, int.class);
-                    // PackageManagerService always evaluates components with an
-                    // explicit direct-boot match; without one PackageParser.isMatch()
-                    // rejects every activity, service and provider.
-                    int generateFlags = flags | MATCH_DIRECT_BOOT_AWARE
-                            | MATCH_DIRECT_BOOT_UNAWARE | MATCH_DISABLED_COMPONENTS;
-                    Object info = generate.invoke(null, sParsedPackage, new int[0], generateFlags,
-                            0L, 0L, java.util.Collections.emptySet(), state, 0);
-                    if (info != null) {
-                        return info;
-                    }
-                } catch (Throwable t) {
-                    log("generatePackageInfo failed: " + t);
-                }
-            }
-            Class<?> infoClass = Class.forName("android.content.pm.PackageInfo");
-            Object info = infoClass.getDeclaredConstructor().newInstance();
-            setField(info, "packageName", sPackageName);
-            setField(info, "applicationInfo", sAppInfo);
-            if (sParsedPackage != null) {
-                setField(info, "versionName", getFieldValue(sParsedPackage, "mVersionName"));
-                setField(info, "versionCode", getFieldValue(sParsedPackage, "mVersionCode"));
-                setField(info, "versionCodeMajor",
-                        getFieldValue(sParsedPackage, "mVersionCodeMajor"));
-            } else {
-                setField(info, "versionName", "1.0");
-                setField(info, "versionCode", 1);
-                setField(info, "versionCodeMajor", 0);
-            }
-            return info;
-        }
     }
 
     static final class PackageInstallerHandler implements InvocationHandler {
