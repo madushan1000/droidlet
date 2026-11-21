@@ -52,6 +52,13 @@ public:
     // Process pending display-server events without blocking.
     virtual void poll() = 0;
 
+    // Update the desktop window title and application id after the app has
+    // parsed its manifest label.  Backends that cannot change them ignore this.
+    virtual void setWindowIdentity(const char* title, const char* appId) {
+        (void)title;
+        (void)appId;
+    }
+
     // Human-readable backend name ("wayland", "x11").
     virtual const char* name() const = 0;
 };

@@ -221,10 +221,12 @@ else
   for expected in \
       "ServiceApp: service onCreate" \
       "ServiceApp: service onStartCommand id=1" \
+      "ServiceApp: foreground active=1" \
       "ServiceApp: onServiceConnected" \
       "ServiceApp: add=5" \
       "ServiceApp: service onUnbind" \
       "ServiceApp: service onDestroy" \
+      "ServiceApp: after stopForeground active=0" \
       "task stack empty; exiting"; do
     if ! grep -qF "$expected" "$RUN_LOG"; then
       fail "app services: missing \"$expected\""
@@ -357,8 +359,11 @@ else
       "AlarmJobApp: job started id=1" \
       "AlarmJobApp: job finished id=1" \
       "AlarmJobApp: activity finished; alarm remains" \
+      "AlarmJobApp: idle job scheduled result=0" \
       "AlarmJobApp: job started id=2" \
       "AlarmJobApp: job finished id=2" \
+      "AlarmJobApp: job started id=3" \
+      "AlarmJobApp: job finished id=3" \
       "AlarmJobApp: alarm fired" \
       "task stack empty; exiting"; do
     if ! grep -qF "$expected" "$RUN_LOG"; then
@@ -368,6 +373,66 @@ else
 fi
 if pgrep -x droidlet >/dev/null; then
   fail "app alarms/jobs: leftover droidlet process"
+  pkill -9 -x droidlet || true
+fi
+
+# Toast text is drawn as an in-window overlay (the host has no SystemUI).
+echo "== app toast"
+if [ ! -f "$APK_DIR/ToastApp.apk" ]; then
+  fail "missing $APK_DIR/ToastApp.apk (run without --skip-build)"
+else
+  DROIDLET_SCREENSHOT_DELAY_MS=1000 \
+  DROIDLET_APK="$APK_DIR/ToastApp.apk" \
+    run_bounded app-toast --screenshot "$TMP/toast.png"
+  for expected in \
+      "ToastApp: toast requested" \
+      "DroidletLauncher: toast: text droidlet toast" \
+      "screenshot: text views: \"droidlet toast\"" \
+      "ToastApp: finishing" \
+      "task stack empty; exiting"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app toast: missing \"$expected\""
+    fi
+  done
+fi
+
+# Persisted jobs and alarms survive a forced host restart.  The first run
+# schedules work and is killed before it fires; the second run restores it.
+echo "== app persisted work"
+if [ ! -f "$APK_DIR/PersistedWorkApp.apk" ]; then
+  fail "missing $APK_DIR/PersistedWorkApp.apk (run without --skip-build)"
+else
+  PERSISTED_DATA="$INSTALL_DIR/android-data/data/com.example.droidlet.persistedwork"
+  rm -rf "$PERSISTED_DATA"
+  "$RUN_APK" --no-screenshot "$APK_DIR/PersistedWorkApp.apk" \
+      > "$TMP/persisted-first.log" 2>&1 &
+  PERSISTED_PID=$!
+  sleep 5
+  pkill -9 -f '^com\.example\.droidlet\.persistedwork$' || true
+  wait "$PERSISTED_PID" 2>/dev/null || true
+  if [ ! -f "$PERSISTED_DATA/droidlet-jobs/7.job" ]; then
+    fail "app persisted work: job was not persisted"
+  elif ! find "$PERSISTED_DATA/droidlet-alarms" -name '*.bin' -print -quit 2>/dev/null \
+      | grep -q .; then
+    fail "app persisted work: alarm was not persisted"
+  else
+    DROIDLET_APK="$APK_DIR/PersistedWorkApp.apk" \
+      run_bounded app-persisted-work --no-screenshot
+    for expected in \
+        "job 7: scheduled namespace= restored" \
+        "alarm: restored com.example.droidlet.persistedwork" \
+        "PersistedWorkApp: marker exists; waiting for restored work" \
+        "PersistedWorkApp: alarm fired" \
+        "PersistedWorkApp: job started id=7" \
+        "task stack empty; exiting"; do
+      if ! grep -qF "$expected" "$RUN_LOG"; then
+        fail "app persisted work: missing \"$expected\""
+      fi
+    done
+  fi
+fi
+if pgrep -x droidlet >/dev/null; then
+  fail "app persisted work: leftover droidlet process"
   pkill -9 -x droidlet || true
 fi
 

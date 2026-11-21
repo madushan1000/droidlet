@@ -78,6 +78,23 @@ public:
         return true;
     }
 
+    void setWindowIdentity(const char* title, const char* appId) override {
+        if (!mDisplay || !mWindow) {
+            return;
+        }
+        if (title != nullptr) {
+            mTitle = title;
+            XStoreName(mDisplay, mWindow, mTitle.c_str());
+        }
+        if (appId != nullptr) {
+            XClassHint hint;
+            hint.res_name = const_cast<char*>(appId);
+            hint.res_class = const_cast<char*>(appId);
+            XSetClassHint(mDisplay, mWindow, &hint);
+        }
+        XFlush(mDisplay);
+    }
+
     bool present(const uint32_t* pixels, int width, int height) override {
         if (!mDisplay || !mImage || width != mWidth || height != mHeight) {
             return false;

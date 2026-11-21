@@ -35,6 +35,9 @@ public class MainActivity extends Activity {
         int delayed = scheduler.schedule(new JobInfo.Builder(2, jobService)
                 .setMinimumLatency(1500).build());
         Log.i(TAG, "delayed job scheduled result=" + delayed);
+        int idle = scheduler.schedule(new JobInfo.Builder(3, jobService)
+                .setRequiresDeviceIdle(true).build());
+        Log.i(TAG, "idle job scheduled result=" + idle);
 
         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
             @Override

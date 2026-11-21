@@ -170,6 +170,23 @@ public:
         return true;
     }
 
+    void setWindowIdentity(const char* title, const char* appId) override {
+        std::lock_guard<std::recursive_mutex> lock(waylandHostMutex());
+        if (!mToplevel) {
+            return;
+        }
+        if (title != nullptr) {
+            mTitle = title;
+            xdg_toplevel_set_title(mToplevel, mTitle.c_str());
+        }
+        if (appId != nullptr) {
+            xdg_toplevel_set_app_id(mToplevel, appId);
+        }
+        if (mSurface) {
+            wl_surface_commit(mSurface);
+        }
+    }
+
     bool present(const uint32_t* pixels, int width, int height) override {
         std::lock_guard<std::recursive_mutex> lock(waylandHostMutex());
         if (!mDisplay || width != mWidth || height != mHeight) {

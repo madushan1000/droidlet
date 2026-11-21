@@ -186,6 +186,7 @@ public final class DroidletLauncher {
             prepareApplication();
             sStartupFds = countOpenFds();
             installServices();
+            updateWindowIdentity();
             if (sAppZygote && sHasProcessServices
                     && sServiceComponent == null && !sServicePrewarm) {
                 prewarmServiceHosts();
@@ -1012,6 +1013,31 @@ public final class DroidletLauncher {
     // Reflection helpers
     // ---------------------------------------------------------------------
 
+    static void updateWindowIdentity() {
+        if (sServiceComponent != null || sServicePrewarm) {
+            return;
+        }
+        String title = sLabel;
+        if ((title == null || title.isEmpty()) && sAppInfo != null) {
+            try {
+                Object label = getFieldValue(sAppInfo, "nonLocalizedLabel");
+                if (label != null && !label.toString().isEmpty()) {
+                    title = label.toString();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (title == null || title.isEmpty()) {
+            title = sPackageName;
+        }
+        try {
+            nativeSetWindowIdentity(title, sPackageName);
+            log("window identity: title=\"" + title + "\" app_id=" + sPackageName);
+        } catch (Throwable t) {
+            log("unable to set window identity: " + t);
+        }
+    }
+
     static Object defaultValue(Class<?> type) {
         if (!type.isPrimitive() || type == void.class) {
             return null;
@@ -1129,6 +1155,7 @@ public final class DroidletLauncher {
     }
 
     // Implemented by libdroidlet_presenter.so (droidlet/droidlet/presenter/jni.cpp).
+    static native void nativeSetWindowIdentity(String title, String appId);
     static native Object nativeCreateClientInputChannel();
     static native int nativeLastInputChannelId();
     static native void nativeSetActiveInputChannel(int id);

@@ -383,6 +383,9 @@ final class DroidletLauncherServices {
         Object lastIntent;
         int lastFlags;
         boolean foreground;
+        int foregroundId;
+        Object foregroundNotification;
+        boolean foregroundRemoveOnDestroy;
         boolean remote;
         // Child service-host side: the parent holds the RPC root, so this
         // process has a live external binding even though the local
@@ -710,7 +713,13 @@ final class DroidletLauncherServices {
     }
 
     static void removeServiceRecord(ServiceRecord record) {
+        int notificationId = 0;
+        String notificationPackage = null;
         synchronized (sServiceLock) {
+            if (record.foreground || record.foregroundRemoveOnDestroy) {
+                notificationId = record.foregroundId;
+                notificationPackage = record.packageName;
+            }
             String key = record.packageName + "/" + record.className;
             if (sServiceByComponent.get(key) != record) {
                 return;
@@ -727,6 +736,13 @@ final class DroidletLauncherServices {
             record.token = null;
             record.created = false;
             record.binder = null;
+            record.foreground = false;
+            record.foregroundId = 0;
+            record.foregroundNotification = null;
+            record.foregroundRemoveOnDestroy = false;
+        }
+        if (notificationId != 0) {
+            DroidletNotifications.cancel(notificationPackage, null, notificationId);
         }
     }
 
@@ -1161,7 +1177,7 @@ final class DroidletLauncherServices {
     }
 
     static void handleSetServiceForeground(Object componentName, Object token,
-            int id, Object notification) {
+            int id, Object notification, int flags) {
         ServiceRecord record = null;
         synchronized (sServiceLock) {
             if (token != null) {
@@ -1173,10 +1189,42 @@ final class DroidletLauncherServices {
                 record = sServiceByComponent.get(pkg + "/" + cls);
             }
         }
-        if (record != null) {
-            record.foreground = id != 0 && notification != null;
-            log("service: foreground " + record.className + "=" + record.foreground);
+        if (record == null) {
+            return;
         }
+        if (notification != null && id != 0) {
+            int oldId = record.foregroundId;
+            Object old = record.foregroundNotification;
+            record.foreground = true;
+            record.foregroundId = id;
+            record.foregroundNotification = notification;
+            record.foregroundRemoveOnDestroy = false;
+            if (old != null && oldId != id) {
+                DroidletNotifications.cancel(record.packageName, null, oldId);
+            }
+            DroidletNotifications.post(record.packageName, record.packageName, null, id,
+                    (Notification) notification, true);
+            log("service: foreground " + record.className + " id=" + id);
+            return;
+        }
+
+        boolean wasForeground = record.foreground;
+        int oldId = record.foregroundId;
+        Object old = record.foregroundNotification;
+        record.foreground = false;
+        record.foregroundId = 0;
+        record.foregroundNotification = null;
+        record.foregroundRemoveOnDestroy = false;
+        if (old == null) {
+            return;
+        }
+        if (flags == 1 /* STOP_FOREGROUND_REMOVE */) {
+            DroidletNotifications.cancel(record.packageName, null, oldId);
+        } else if (flags == 0 /* legacy: remove when service is destroyed */) {
+            record.foregroundRemoveOnDestroy = true;
+        }
+        log("service: foreground " + record.className + "=" + wasForeground
+                + " stop flags=" + flags);
     }
 
     static Object handlePeekService(Object intent) throws Exception {

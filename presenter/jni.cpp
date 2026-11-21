@@ -82,6 +82,22 @@ Java_android_app_DroidletLauncher_nativeLoadKeyCharacterMap(JNIEnv* env, jclass,
     return android::android_view_KeyCharacterMap_create(env, 0, std::move(*result));
 }
 
+JNIEXPORT void JNICALL
+Java_android_app_DroidletLauncher_nativeSetWindowIdentity(JNIEnv* env, jclass,
+                                                          jstring title, jstring appId) {
+    const char* titleChars = title != nullptr
+            ? env->GetStringUTFChars(title, nullptr) : nullptr;
+    const char* appIdChars = appId != nullptr
+            ? env->GetStringUTFChars(appId, nullptr) : nullptr;
+    droidlet::setWindowIdentity(titleChars, appIdChars);
+    if (titleChars != nullptr) {
+        env->ReleaseStringUTFChars(title, titleChars);
+    }
+    if (appIdChars != nullptr) {
+        env->ReleaseStringUTFChars(appId, appIdChars);
+    }
+}
+
 JNIEXPORT jint JNICALL
 Java_android_app_DroidletLauncher_nativeLastInputChannelId(JNIEnv*, jclass) {
     return droidlet::lastInputChannelId();

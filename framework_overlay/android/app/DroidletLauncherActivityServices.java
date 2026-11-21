@@ -69,7 +69,10 @@ final class DroidletLauncherActivityServices {
                 return null;
             }
             if ("setServiceForeground".equals(name)) {
-                handleSetServiceForeground(args[0], args[1], (Integer) args[2], args[3]);
+                int flags = args.length > 4 && args[4] instanceof Integer
+                        ? (Integer) args[4] : 0;
+                handleSetServiceForeground(args[0], args[1], (Integer) args[2], args[3],
+                        flags);
                 return null;
             }
             if ("registerReceiver".equals(name) || "registerReceiverWithFeature".equals(name)) {

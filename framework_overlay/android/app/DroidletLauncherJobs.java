@@ -10,6 +10,8 @@
 
 package android.app;
 
+import android.app.job.JobInfo;
+import android.content.Intent;
 import android.os.Binder;
 import android.os.IInterface;
 import android.os.Parcel;
@@ -19,6 +21,8 @@ import java.lang.reflect.Constructor;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
@@ -45,6 +49,7 @@ final class DroidletLauncherJobs {
             });
 
     static final class AlarmRecord {
+        long alarmId;
         String packageName;
         int type;
         long triggerAt;
@@ -54,6 +59,8 @@ final class DroidletLauncherJobs {
         String listenerTag;
         java.util.concurrent.ScheduledFuture<?> future;
     }
+
+    private static long sNextAlarmId = 1;
 
     static final class JobRecord {
         int jobId;
@@ -68,6 +75,8 @@ final class DroidletLauncherJobs {
         boolean finished;
         boolean periodic;
         long interval;
+        boolean persisted;
+        long deadlineAt;
     }
 
     static final class JobCallbackBinder extends Binder {
@@ -151,10 +160,12 @@ final class DroidletLauncherJobs {
             }
             if (record.interval <= 0) {
                 sAlarms.remove(record);
+                removePersistedAlarm(record.alarmId);
             } else {
                 record.triggerAt = ((record.type == 2 || record.type == 3)
                         ? elapsedRealtimeMillis() : System.currentTimeMillis()) + record.interval;
                 scheduleAlarm(record);
+                persistAlarm(record);
             }
         }
         log("alarm: fired " + record.packageName + " type=" + record.type);
@@ -178,6 +189,7 @@ final class DroidletLauncherJobs {
     static void handleSetAlarm(String packageName, int type, long triggerAt,
             long interval, Object operation, Object listener, String listenerTag) {
         AlarmRecord record = new AlarmRecord();
+        record.alarmId = System.nanoTime() + sNextAlarmId++;
         record.packageName = packageName != null ? packageName : sPackageName;
         record.type = type;
         record.triggerAt = triggerAt;
@@ -188,6 +200,7 @@ final class DroidletLauncherJobs {
         synchronized (sAlarmLock) {
             sAlarms.add(record);
             scheduleAlarm(record);
+            persistAlarm(record);
         }
         log("alarm: set " + record.packageName + " type=" + type + " at=" + triggerAt
                 + (interval > 0 ? " interval=" + interval : ""));
@@ -203,6 +216,7 @@ final class DroidletLauncherJobs {
                         record.future.cancel(false);
                     }
                     sAlarms.remove(i);
+                    removePersistedAlarm(record.alarmId);
                 }
             }
         }
@@ -218,6 +232,7 @@ final class DroidletLauncherJobs {
                         record.future.cancel(false);
                     }
                     sAlarms.remove(i);
+                    removePersistedAlarm(record.alarmId);
                 }
             }
         }
@@ -391,14 +406,24 @@ final class DroidletLauncherJobs {
     }
 
     static void scheduleJob(JobRecord record) {
+        scheduleJob(record, false);
+    }
+
+    static void scheduleJob(JobRecord record, boolean restoring) {
         long minLatency = callLong(record.info, "getMinLatencyMillis", 0);
         long maxDelay = callLong(record.info, "getMaxExecutionDelayMillis", 0);
         long delay = minLatency > 0 ? minLatency : maxDelay;
         if (delay < 0) {
             delay = 0;
         }
+        if (restoring) {
+            // Persisted work must not race the initial BIND_APPLICATION.
+            delay = Math.max(delay, 1000);
+        }
         record.periodic = callBoolean(record.info, "isPeriodic", false);
         record.interval = callLong(record.info, "getIntervalMillis", 0);
+        record.persisted = callBoolean(record.info, "isPersisted", false);
+        record.deadlineAt = maxDelay > 0 ? System.currentTimeMillis() + maxDelay : 0;
         record.future = sAlarmExecutor.schedule(new Runnable() {
             @Override
             public void run() {
@@ -407,7 +432,121 @@ final class DroidletLauncherJobs {
         }, delay, java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
+    /*
+     * The host has no system power/DOZE service.  Treat network, battery and
+     * storage as available, derive charging from sysfs when it exists, and
+     * treat an empty activity stack as device-idle.  A job may run at its
+     * override deadline even when a constraint is still unmet, matching the
+     * JobScheduler contract.
+     */
+    static boolean constraintsSatisfied(JobRecord record) {
+        int network = callInt(record.info, "getNetworkType", 0);
+        if (network != 0 && !hostNetworkAvailable()) {
+            return false;
+        }
+        if (callBoolean(record.info, "isRequiringCharging", false) && !hostCharging()) {
+            return false;
+        }
+        if (callBoolean(record.info, "isRequiringBatteryNotLow", false) && hostBatteryLow()) {
+            return false;
+        }
+        if (callBoolean(record.info, "isRequiringStorageNotLow", false) && hostStorageLow()) {
+            return false;
+        }
+        if (callBoolean(record.info, "isRequiringDeviceIdle", false) && !hostDeviceIdle()) {
+            return false;
+        }
+        return true;
+    }
+
+    static boolean hostNetworkAvailable() {
+        return true;
+    }
+
+    static boolean hostCharging() {
+        java.io.File dir = new java.io.File("/sys/class/power_supply");
+        java.io.File[] entries = dir.listFiles();
+        if (entries == null) {
+            return true;
+        }
+        boolean sawSupply = false;
+        for (java.io.File entry : entries) {
+            sawSupply = true;
+            String online = readSmallFile(new java.io.File(entry, "online"));
+            if ("1".equals(online)) {
+                return true;
+            }
+            String status = readSmallFile(new java.io.File(entry, "status"));
+            if ("Charging".equalsIgnoreCase(status) || "Full".equalsIgnoreCase(status)) {
+                return true;
+            }
+        }
+        // Desktops without a battery supply have no meaningful charging state.
+        return !sawSupply;
+    }
+
+    static boolean hostBatteryLow() {
+        java.io.File dir = new java.io.File("/sys/class/power_supply");
+        java.io.File[] entries = dir.listFiles();
+        if (entries == null) {
+            return false;
+        }
+        for (java.io.File entry : entries) {
+            String capacity = readSmallFile(new java.io.File(entry, "capacity"));
+            if (capacity != null) {
+                try {
+                    return Integer.parseInt(capacity.trim()) <= 15;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return false;
+    }
+
+    static boolean hostStorageLow() {
+        try {
+            return new java.io.File(sDataDir).getUsableSpace() < 64L * 1024L * 1024L;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean hostDeviceIdle() {
+        return sTaskStack.isEmpty();
+    }
+
+    static String readSmallFile(java.io.File file) {
+        try {
+            return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).trim();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     static void startJob(JobRecord record) {
+        if (!constraintsSatisfied(record)) {
+            boolean deadlineReached = record.deadlineAt > 0
+                    && System.currentTimeMillis() >= record.deadlineAt;
+            if (!deadlineReached) {
+                log("job " + record.jobId + ": waiting for constraints");
+                synchronized (sJobLock) {
+                    if (sJobs.get(record.jobId) != record || record.finished) {
+                        return;
+                    }
+                    if (record.future != null) {
+                        record.future.cancel(false);
+                    }
+                    record.future = sAlarmExecutor.schedule(new Runnable() {
+                        @Override
+                        public void run() {
+                            startJob(record);
+                        }
+                    }, 1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+                }
+                return;
+            }
+            log("job " + record.jobId + ": deadline reached; running with constraints");
+        }
         synchronized (sJobLock) {
             if (sJobs.get(record.jobId) != record || record.running) {
                 return;
@@ -465,6 +604,9 @@ final class DroidletLauncherJobs {
             if (!reschedule && !periodic) {
                 sJobs.remove(record.jobId);
             }
+        }
+        if (!reschedule && !periodic) {
+            removePersistedJob(record.jobId);
         }
         if (connection != null) {
             try {
@@ -527,6 +669,7 @@ final class DroidletLauncherJobs {
                 log("job " + jobId + ": unbind failed: " + t);
             }
         }
+        removePersistedJob(jobId);
         log("job " + jobId + ": cancelled");
         scheduleExitIfEmpty();
     }
@@ -582,8 +725,234 @@ final class DroidletLauncherJobs {
             record.info = info;
             sJobs.put(jobId, record);
             scheduleJob(record);
+            if (record.persisted) {
+                persistJob(record);
+            } else {
+                removePersistedJob(jobId);
+            }
         }
         log("job " + jobId + ": scheduled namespace=" + namespace);
+    }
+
+    static void scheduleNewJob(String namespace, Object info, boolean restoring) {
+        int jobId = callInt(info, "getId", 0);
+        JobRecord record;
+        synchronized (sJobLock) {
+            JobRecord old = sJobs.remove(jobId);
+            if (old != null && old.future != null) {
+                old.future.cancel(false);
+            }
+            record = new JobRecord();
+            record.jobId = jobId;
+            record.finished = false;
+            record.namespace = namespace;
+            record.info = info;
+            sJobs.put(jobId, record);
+            scheduleJob(record, restoring);
+            if (record.persisted) {
+                persistJob(record);
+            }
+        }
+        log("job " + jobId + ": scheduled namespace=" + namespace
+                + (restoring ? " restored" : ""));
+    }
+
+    static java.io.File alarmsDir() {
+        return new java.io.File(sDataDir, "droidlet-alarms");
+    }
+
+    static java.io.File alarmFile(long alarmId) {
+        return new java.io.File(alarmsDir(), "alarm-" + alarmId + ".bin");
+    }
+
+    static void persistAlarm(AlarmRecord record) {
+        if (record.operation == null || record.listener != null) {
+            return;
+        }
+        PendingIntentRecord intentRecord;
+        Object sender = record.operation;
+        try {
+            // AlarmManager gives us a PendingIntent wrapper; the registry is
+            // keyed by its IIntentSender proxy.
+            sender = sender.getClass().getMethod("getIntentSender").invoke(sender);
+            if (sender != null) {
+                sender = sender.getClass().getMethod("getTarget").invoke(sender);
+            }
+        } catch (Throwable ignored) {
+        }
+        synchronized (sPendingIntentLock) {
+            intentRecord = sPendingIntents.get(sender);
+        }
+        if (intentRecord == null || !(intentRecord.intent instanceof Intent)) {
+            return;
+        }
+        try {
+            java.io.File dir = alarmsDir();
+            dir.mkdirs();
+            Parcel parcel = Parcel.obtain();
+            parcel.writeString(record.packageName);
+            parcel.writeInt(record.type);
+            parcel.writeLong(record.triggerAt);
+            parcel.writeLong(record.interval);
+            parcel.writeInt(intentRecord.type);
+            parcel.writeString(intentRecord.packageName);
+            parcel.writeInt(intentRecord.requestCode);
+            parcel.writeInt(intentRecord.flags);
+            ((Intent) intentRecord.intent).writeToParcel(parcel, 0);
+            byte[] data = parcel.marshall();
+            parcel.recycle();
+            Files.write(alarmFile(record.alarmId).toPath(), data);
+        } catch (Throwable t) {
+            log("alarm: unable to persist: " + t);
+        }
+    }
+
+    static void removePersistedAlarm(long alarmId) {
+        try {
+            alarmFile(alarmId).delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void restorePersistedAlarms() {
+        java.io.File dir = alarmsDir();
+        java.io.File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (java.io.File file : files) {
+            String name = file.getName();
+            if (!name.startsWith("alarm-") || !name.endsWith(".bin")) {
+                continue;
+            }
+            long alarmId;
+            try {
+                alarmId = Long.parseLong(name.substring(6, name.length() - 4));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            try {
+                byte[] data = Files.readAllBytes(file.toPath());
+                Parcel parcel = Parcel.obtain();
+                parcel.unmarshall(data, 0, data.length);
+                parcel.setDataPosition(0);
+                String packageName = parcel.readString();
+                int type = parcel.readInt();
+                long triggerAt = parcel.readLong();
+                long interval = parcel.readLong();
+                PendingIntentRecord intentRecord = new PendingIntentRecord();
+                intentRecord.type = parcel.readInt();
+                intentRecord.packageName = parcel.readString();
+                intentRecord.requestCode = parcel.readInt();
+                intentRecord.flags = parcel.readInt();
+                intentRecord.intent = Intent.CREATOR.createFromParcel(parcel);
+                parcel.recycle();
+
+                AlarmRecord record = new AlarmRecord();
+                record.alarmId = alarmId;
+                record.packageName = packageName != null ? packageName : sPackageName;
+                record.type = type;
+                record.triggerAt = triggerAt;
+                record.interval = interval;
+                Object restoredSender = newIntentSender(intentRecord);
+                try {
+                    record.operation = Class.forName("android.app.PendingIntent")
+                            .getConstructor(Class.forName("android.content.IIntentSender"))
+                            .newInstance(restoredSender);
+                } catch (Throwable t) {
+                    // Fall back to the raw sender; a repeating alarm will
+                    // still be scheduled but dispatch may be limited.
+                    record.operation = restoredSender;
+                }
+                synchronized (sAlarmLock) {
+                    sAlarms.add(record);
+                    scheduleAlarm(record);
+                }
+                log("alarm: restored " + record.packageName + " at=" + triggerAt);
+            } catch (Throwable t) {
+                log("alarm: unable to restore " + name + ": " + t);
+                try {
+                    file.delete();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    static java.io.File jobsDir() {
+        return new java.io.File(sDataDir, "droidlet-jobs");
+    }
+
+    static void persistJob(JobRecord record) {
+        try {
+            java.io.File dir = jobsDir();
+            dir.mkdirs();
+            Parcel parcel = Parcel.obtain();
+            ((JobInfo) record.info).writeToParcel(parcel, 0);
+            byte[] data = parcel.marshall();
+            parcel.recycle();
+            Files.write(new java.io.File(dir, record.jobId + ".job").toPath(), data);
+            String namespace = record.namespace != null ? record.namespace : "";
+            Files.write(new java.io.File(dir, record.jobId + ".namespace").toPath(),
+                    namespace.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            log("job " + record.jobId + ": unable to persist: " + t);
+        }
+    }
+
+    static void removePersistedJob(int jobId) {
+        try {
+            java.io.File dir = jobsDir();
+            new java.io.File(dir, jobId + ".job").delete();
+            new java.io.File(dir, jobId + ".namespace").delete();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static void restorePersistedJobs() {
+        java.io.File dir = jobsDir();
+        java.io.File[] files = dir.listFiles();
+        if (files == null) {
+            return;
+        }
+        for (java.io.File file : files) {
+            String name = file.getName();
+            if (!name.endsWith(".job")) {
+                continue;
+            }
+            int id;
+            try {
+                id = Integer.parseInt(name.substring(0, name.length() - 4));
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            try {
+                byte[] data = Files.readAllBytes(file.toPath());
+                Parcel parcel = Parcel.obtain();
+                parcel.unmarshall(data, 0, data.length);
+                parcel.setDataPosition(0);
+                JobInfo info = JobInfo.CREATOR.createFromParcel(parcel);
+                parcel.recycle();
+                if (!info.isPersisted()) {
+                    removePersistedJob(id);
+                    continue;
+                }
+                String namespace = "";
+                java.io.File namespaceFile =
+                        new java.io.File(dir, id + ".namespace");
+                if (namespaceFile.isFile()) {
+                    namespace = new String(Files.readAllBytes(namespaceFile.toPath()),
+                            StandardCharsets.UTF_8);
+                }
+                if (sJobs.containsKey(id)) {
+                    continue;
+                }
+                scheduleNewJob(namespace, info, true);
+            } catch (Throwable t) {
+                log("job " + id + ": unable to restore: " + t);
+                removePersistedJob(id);
+            }
+        }
     }
 
 }

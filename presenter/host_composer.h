@@ -32,6 +32,9 @@ namespace droidlet {
 // Returns false if no presenter could be created.
 bool startHostComposer(int width, int height, const char* backend);
 
+// Update the desktop window title/app id after the app manifest is parsed.
+void setWindowIdentity(const char* title, const char* appId);
+
 // Stops the worker, releases the presenter and unregisters the services.
 void stopHostComposer();
 

@@ -161,6 +161,18 @@ python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --name BroadcastApp \
   || echo "warning: failed to build BroadcastApp" >&2
 
+echo "== testapp: ToastApp"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/toast-app" --output "$OUT" \
+  --name ToastApp \
+  || echo "warning: failed to build ToastApp" >&2
+
+echo "== testapp: PersistedWorkApp"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/persisted-work-app" --output "$OUT" \
+  --name PersistedWorkApp \
+  || echo "warning: failed to build PersistedWorkApp" >&2
+
 echo "== testapp: AlarmJobApp"
 python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
   --sample "$DROIDLET_ROOT/testapps/alarm-job-app" --output "$OUT" \

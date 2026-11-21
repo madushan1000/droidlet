@@ -15,6 +15,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.Bundle;
+import android.service.notification.StatusBarNotification;
 
 import java.io.File;
 import java.lang.reflect.InvocationHandler;
@@ -1985,21 +1986,162 @@ final class DroidletLauncherSystemServices {
         @Override
         public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
             String name = method.getName();
-            if (name.startsWith("enqueue") && method.getReturnType() == boolean.class) {
-                if ("enqueueTextToast".equals(name) && args != null && args.length > 2) {
-                    log("toast: " + args[2]);
-                } else if ("enqueueToast".equals(name)) {
-                    log("toast queued");
-                }
+            if ("enqueueTextToast".equals(name) && method.getReturnType() == boolean.class) {
+                Object callback = args != null && args.length > 6 ? args[6] : null;
+                DroidletToasts.showText(args != null && args.length > 2
+                        ? (CharSequence) args[2] : "", args != null && args.length > 3
+                        ? (Integer) args[3] : 0, callback);
                 return true;
+            }
+            if ("enqueueToast".equals(name) && method.getReturnType() == boolean.class) {
+                DroidletToasts.showView(args != null && args.length > 2 ? args[2] : null,
+                        args != null && args.length > 1 ? args[1] : null,
+                        args != null && args.length > 3 ? (Integer) args[3] : 0);
+                return true;
+            }
+            if ("cancelToast".equals(name)) {
+                DroidletToasts.cancel(args != null && args.length > 1 ? args[1] : null);
+                return null;
+            }
+            if ("enqueueNotificationWithTag".equals(name)) {
+                DroidletNotifications.post((String) args[0], (String) args[1],
+                        (String) args[2], ((Number) args[3]).intValue(),
+                        (Notification) args[4], false);
+                return null;
+            }
+            if ("cancelNotificationWithTag".equals(name)) {
+                DroidletNotifications.cancel((String) args[0], (String) args[2],
+                        ((Number) args[3]).intValue());
+                return null;
+            }
+            if ("cancelAllNotifications".equals(name)) {
+                DroidletNotifications.cancelAll((String) args[0]);
+                return null;
+            }
+            if ("getAppActiveNotifications".equals(name)) {
+                return DroidletNotifications.activeSlice((String) args[0]);
+            }
+            if ("getActiveNotifications".equals(name)
+                    || "getActiveNotificationsWithAttribution".equals(name)) {
+                return DroidletNotifications.activeArray((String) args[0]);
+            }
+            if ("getHistoricalNotifications".equals(name)
+                    || "getHistoricalNotificationsWithAttribution".equals(name)) {
+                return new StatusBarNotification[0];
+            }
+            if ("createNotificationChannels".equals(name)
+                    || "createNotificationChannelsForPackage".equals(name)) {
+                DroidletNotifications.createChannels((String) args[0],
+                        args[args.length - 1]);
+                return null;
+            }
+            if ("createNotificationChannelGroups".equals(name)) {
+                return null;
+            }
+            if ("getNotificationChannels".equals(name)) {
+                String pkg = args.length > 1 && args[1] != null
+                        ? (String) args[1] : (String) args[0];
+                return DroidletNotifications.channelsSlice(pkg);
+            }
+            if ("getNotificationChannelsForPackage".equals(name)) {
+                return DroidletNotifications.channelsSlice((String) args[0]);
+            }
+            if ("getNotificationChannel".equals(name)
+                    || "getNotificationChannelForPackage".equals(name)) {
+                String pkg;
+                String channelId;
+                if ("getNotificationChannel".equals(name)) {
+                    pkg = (String) args[2];
+                    channelId = (String) args[3];
+                } else {
+                    pkg = (String) args[0];
+                    channelId = (String) args[2];
+                }
+                return DroidletNotifications.channel(pkg, channelId);
+            }
+            if ("getNotificationChannelGroup".equals(name)
+                    || "getNotificationChannelGroupForPackage".equals(name)
+                    || "getPopulatedNotificationChannelGroupForPackage".equals(name)
+                    || "getConversationNotificationChannel".equals(name)) {
+                return null;
+            }
+            if ("getNotificationChannelGroups".equals(name)
+                    || "getNotificationChannelGroupsForPackage".equals(name)
+                    || "getNotificationChannelGroupsWithoutChannels".equals(name)
+                    || "getRecentBlockedNotificationChannelGroupsForPackage".equals(name)
+                    || "getConversations".equals(name)
+                    || "getConversationsForPackage".equals(name)
+                    || "getNotificationChannelsBypassingDnd".equals(name)
+                    || "getPackagesBypassingDnd".equals(name)) {
+                return parceledList(new ArrayList<Object>());
+            }
+            if ("deleteNotificationChannel".equals(name)) {
+                DroidletNotifications.deleteChannel((String) args[0], (String) args[1]);
+                return null;
+            }
+            if ("deleteNotificationChannelGroup".equals(name)
+                    || "updateNotificationChannelForPackage".equals(name)
+                    || "updateNotificationChannelGroupForPackage".equals(name)
+                    || "unlockNotificationChannel".equals(name)
+                    || "unlockAllNotificationChannels".equals(name)
+                    || "setNotificationDelegate".equals(name)) {
+                return null;
+            }
+            if ("getNotificationChannelGroupForPackage".equals(name)) {
+                return null;
+            }
+            if ("getNumNotificationChannelsForPackage".equals(name)) {
+                return DroidletNotifications.channelCount((String) args[0]);
+            }
+            if ("onlyHasDefaultChannel".equals(name)) {
+                return DroidletNotifications.channelCount((String) args[0]) <= 1;
             }
             if ("areNotificationsEnabledForPackage".equals(name)
-                    || "areNotificationsEnabled".equals(name)) {
+                    || "areNotificationsEnabled".equals(name)
+                    || "areBubblesAllowed".equals(name)
+                    || "areBubblesEnabled".equals(name)
+                    || "isImportanceLocked".equals(name)
+                    || "canShowBadge".equals(name)
+                    || "canNotifyAsPackage".equals(name)) {
                 return true;
             }
-            if ("getImportance".equals(name)) {
+            if ("getPackageImportance".equals(name) || "getImportance".equals(name)) {
                 // NotificationManager.IMPORTANCE_DEFAULT.
                 return 3;
+            }
+            if ("getNotificationDelegate".equals(name)) {
+                return null;
+            }
+            if ("isNotificationListenerAccessGranted".equals(name)
+                    || "isNotificationListenerAccessGrantedForUser".equals(name)
+                    || "isNotificationPolicyAccessGranted".equals(name)
+                    || "isInCall".equals(name)) {
+                return false;
+            }
+            if ("getEnabledNotificationListeners".equals(name)
+                    || "getEnabledNotificationListenerPackages".equals(name)) {
+                return new ArrayList<String>();
+            }
+            if ("getAllowedAssistantAdjustments".equals(name)
+                    || "getAllowedAssistantAdjustmentsForUser".equals(name)
+                    || "getPackagesWithAnyChannels".equals(name)) {
+                return new ArrayList<String>();
+            }
+            if ("getNotificationHistory".equals(name) || "getZenMode".equals(name)) {
+                return null;
+            }
+            if ("getBubblePreferenceForPackage".equals(name)) {
+                return 0;
+            }
+            if ("getDeletedChannelCount".equals(name)
+                    || "getBlockedChannelCount".equals(name)) {
+                return 0;
+            }
+            if ("isPackagePaused".equals(name) || "areChannelsBypassingDnd".equals(name)) {
+                return false;
+            }
+            if ("getActiveNotificationCount".equals(name)) {
+                return 0;
             }
             if ("android.content.pm.ParceledListSlice"
                     .equals(method.getReturnType().getName())) {

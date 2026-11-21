@@ -646,6 +646,17 @@ final class DroidletLauncherStartup {
         }
         Object data = makeAppBindData(thread);
         postBindApplication(thread, data);
+        postToActivityThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    restorePersistedJobs();
+                    restorePersistedAlarms();
+                } catch (Throwable t) {
+                    log("unable to restore persisted work: " + t);
+                }
+            }
+        });
         ActivityRecord initial = createInitialRecord();
         initial.launched = true;
         scheduleLaunch(initial);

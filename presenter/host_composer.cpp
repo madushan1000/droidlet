@@ -189,6 +189,12 @@ public:
     HostComposer(int width, int height) : mWidth(width), mHeight(height) {}
     ~HostComposer() { shutdown(); }
 
+    void setWindowIdentity(const char* title, const char* appId) {
+        if (mPresenter) {
+            mPresenter->setWindowIdentity(title, appId);
+        }
+    }
+
     bool init(const char* backend) {
         mPresenter.reset(createPresenter(backend, mWidth, mHeight, "droidlet"));
         if (!mPresenter) {
@@ -1796,6 +1802,12 @@ bool hostComposerLayerInfo(ANativeWindow* window, int* x, int* y, int* width, in
 void hostComposerSetLayerShared(ANativeWindow* window, bool shared) {
     if (gComposer != nullptr) {
         gComposer->setLayerShared(window, shared);
+    }
+}
+
+void setWindowIdentity(const char* title, const char* appId) {
+    if (gComposer != nullptr) {
+        gComposer->setWindowIdentity(title, appId);
     }
 }
 
