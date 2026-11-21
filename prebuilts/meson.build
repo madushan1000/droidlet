@@ -73,3 +73,11 @@ if prebuilts_fs.exists('webview/webview.apk')
     install_dir: get_option('datadir') / 'droidlet/webview',
   )
 endif
+
+# Optional microG GmsCore package (see prebuilts/microg/README.md).
+if prebuilts_fs.exists('microg/gmscore.apk')
+  install_data(
+    'microg/gmscore.apk',
+    install_dir: get_option('datadir') / 'droidlet/microg',
+  )
+endif

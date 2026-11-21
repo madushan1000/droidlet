@@ -582,6 +582,31 @@ else
   fi
 fi
 
+# microG: optional because GmsCore is a downloaded prebuilt.
+echo "== microg"
+MICROG_PROVIDER="$INSTALL_DIR/share/droidlet/microg/gmscore.apk"
+MICROG_APP="$APK_DIR/GmsProbeApp.apk"
+if [ ! -f "$MICROG_PROVIDER" ] || [ ! -f "$MICROG_APP" ]; then
+  echo "   skipped (GmsCore prebuilt or GmsProbeApp.apk missing)"
+else
+  DROIDLET_APK="$MICROG_APP" \
+  DROIDLET_MICROG_APK="$MICROG_PROVIDER" \
+    run_bounded microg --no-screenshot
+  if ! grep -q "installed auxiliary package com.google.android.gms" "$RUN_LOG"; then
+    fail "microg: GmsCore was not installed"
+  elif ! grep -q "isGooglePlayServicesAvailable=0" "$RUN_LOG"; then
+    fail "microg: GoogleApiAvailability did not report success"
+  elif ! grep -q "gservices provider client=android.content.ContentProviderClient" "$RUN_LOG"; then
+    fail "microg: gservices provider was not acquired"
+  elif ! grep -q "service connected: .*MeasurementService" "$RUN_LOG"; then
+    fail "microg: GMS service did not bind"
+  elif ! grep -q "IGmsServiceBroker" "$RUN_LOG"; then
+    fail "microg: bound service did not expose the GMS broker interface"
+  else
+    echo "   ok"
+  fi
+fi
+
 # OpenSL ES playback through the host libOpenSLES/libwilhelm.
 echo "== opensles smoke"
 if [ ! -x "$BUILD_DIR/droidlet/tests/opensles_smoke" ]; then

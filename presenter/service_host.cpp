@@ -336,10 +336,12 @@ Java_android_app_DroidletLauncher_nativePrewarmServiceHost(JNIEnv* env, jclass, 
  */
 JNIEXPORT jobject JNICALL
 Java_android_app_DroidletLauncher_nativeStartServiceHost(JNIEnv* env, jclass, jstring apk,
-                                                         jstring data_dir, jstring component) {
+                                                         jstring data_dir, jstring component,
+                                                         jstring action) {
     const std::string apk_path = jstringToString(env, apk);
     const std::string data = jstringToString(env, data_dir);
     const std::string component_name = jstringToString(env, component);
+    const std::string service_action = jstringToString(env, action);
     if (apk_path.empty() || component_name.empty()) {
         ALOGE("service host: missing APK or component");
         return nullptr;
@@ -353,7 +355,7 @@ Java_android_app_DroidletLauncher_nativeStartServiceHost(JNIEnv* env, jclass, js
 
     auto prewarmed = takePrewarmedHost();
     if (prewarmed != nullptr) {
-        const std::string assignment = component_name + "\n";
+        const std::string assignment = component_name + "\n" + service_action + "\n";
         bool assigned = false;
         if (prewarmed->control_fd >= 0) {
             size_t written = 0;
@@ -426,6 +428,10 @@ Java_android_app_DroidletLauncher_nativeStartServiceHost(JNIEnv* env, jclass, js
             "--rpc-fd",
             std::to_string(child_fd),
     };
+    if (!service_action.empty()) {
+        argv_strings.emplace_back("--service-action");
+        argv_strings.emplace_back(service_action);
+    }
     if (!data.empty()) {
         argv_strings.emplace_back("--data");
         argv_strings.emplace_back(data);

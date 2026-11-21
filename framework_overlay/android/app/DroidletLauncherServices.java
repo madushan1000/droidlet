@@ -139,7 +139,12 @@ final class DroidletLauncherServices {
         ParcelFileDescriptor pfd = ParcelFileDescriptor.adoptFd(sServiceControlFd);
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(new FileInputStream(pfd.getFileDescriptor())))) {
-            return reader.readLine();
+            String component = reader.readLine();
+            String action = reader.readLine();
+            if (action != null && !action.isEmpty()) {
+                sServiceAction = action;
+            }
+            return component;
         } finally {
             pfd.close();
         }
@@ -233,6 +238,10 @@ final class DroidletLauncherServices {
         binding.connection = null;
         binding.bindToken = newBinder();
         binding.intent = newIntentForComponent(record.packageName, record.className);
+        if (sServiceAction != null && !sServiceAction.isEmpty()) {
+            binding.intent.getClass().getMethod("setAction", String.class)
+                    .invoke(binding.intent, sServiceAction);
+        }
         binding.flags = 0x1; // Context.BIND_AUTO_CREATE
         binding.internal = true;
         synchronized (sServiceLock) {
@@ -240,7 +249,8 @@ final class DroidletLauncherServices {
             sServiceByBindToken.put(binding.bindToken, binding);
         }
         scheduleBindService(record, binding, false);
-        log("service host: binding " + record.className);
+        log("service host: binding " + record.className
+                + (sServiceAction != null ? " action=" + sServiceAction : ""));
     }
 
     static void serviceHostReady(Object root) {
@@ -350,11 +360,23 @@ final class DroidletLauncherServices {
         return intent;
     }
 
+    static String intentAction(Object intent) {
+        if (intent == null) {
+            return null;
+        }
+        try {
+            return (String) intent.getClass().getMethod("getAction").invoke(intent);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     static final class ServiceRecord {
         Object token;
         Object info;
         String packageName;
         String className;
+        String action;
         boolean created;
         boolean started;
         int lastStartId;
@@ -400,18 +422,35 @@ final class DroidletLauncherServices {
         if (component != null) {
             String pkg = componentField(component, "getPackageName");
             String cls = componentField(component, "getClassName");
-            if (pkg != null && !pkg.equals(sPackageName)) {
-                log("service: refusing cross-package component " + pkg + "/" + cls);
+            DroidletPackageRegistry.Entry entry = DroidletPackageRegistry.find(pkg);
+            if (entry == null) {
+                log("service: unknown package " + pkg + "/" + cls);
                 return null;
             }
-            service = findParsedService(sParsedPackage, cls);
+            service = findParsedService(entry.parsedPackage, cls);
             if (service == null) {
-                log("service: not declared in manifest: " + cls);
+                log("service: not declared in manifest: " + pkg + "/" + cls);
                 return null;
             }
-        } else {
-            List<?> services = (List<?>) getFieldValue(sParsedPackage, "services");
+            if (!entry.primary && !serviceExported(service)) {
+                log("service: not exported: " + pkg + "/" + cls);
+                return null;
+            }
+            Object info = generateComponentInfo("Service", service, 0);
+            if (info != null) {
+                setField(info, "applicationInfo", entry.applicationInfo);
+            }
+            return info;
+        }
+        for (DroidletPackageRegistry.Entry entry : DroidletPackageRegistry.entries()) {
+            if (entry.parsedPackage == null) {
+                continue;
+            }
+            List<?> services = (List<?>) getFieldValue(entry.parsedPackage, "services");
             for (Object candidate : services) {
+                if (!entry.primary && !serviceExported(candidate)) {
+                    continue;
+                }
                 List<?> filters = (List<?>) getFieldValue(candidate, "intents");
                 for (Object filter : filters) {
                     if (intentFilterMatches(filter, intent)) {
@@ -420,18 +459,37 @@ final class DroidletLauncherServices {
                     }
                 }
                 if (service != null) {
-                    break;
+                    Object info = generateComponentInfo("Service", service, 0);
+                    if (info != null) {
+                        setField(info, "applicationInfo", entry.applicationInfo);
+                    }
+                    return info;
                 }
             }
-            if (service == null) {
-                log("service: no in-package match for implicit intent");
-                return null;
-            }
         }
-        return generateComponentInfo("Service", service, 0);
+        log("service: no match for implicit intent");
+        return null;
+    }
+
+    static boolean serviceExported(Object parsedService) {
+        try {
+            Object info = getFieldValue(parsedService, "info");
+            Object exported = getFieldValue(info, "exported");
+            // PackageParser leaves this unset for older target SDKs with
+            // filters; in that case Android's default is exported.
+            return !(exported instanceof Boolean) || (Boolean) exported;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     static boolean isSeparateProcessService(Object info) throws Exception {
+        String packageName = (String) getFieldValue(info, "packageName");
+        if (packageName != null && !packageName.isEmpty()
+                && !packageName.equals(sPackageName)) {
+            // A service in an auxiliary package always runs in a package host.
+            return true;
+        }
         String processName = (String) getFieldValue(info, "processName");
         int flags = (Integer) getFieldValue(info, "flags");
         int isolated;
@@ -797,6 +855,7 @@ final class DroidletLauncherServices {
     static int handleBindServiceHost(final Object info, Object intent, Object connection,
             int flags, String instanceName) throws Exception {
         final ServiceRecord record = getOrCreateServiceRecord(info);
+        record.action = intentAction(intent);
         ConnectionRecord binding = new ConnectionRecord();
         binding.service = record;
         binding.connection = connection;
@@ -835,6 +894,7 @@ final class DroidletLauncherServices {
     static Object handleStartServiceHost(Object info, Object intent,
             boolean requireForeground) throws Exception {
         final ServiceRecord record = getOrCreateServiceRecord(info);
+        record.action = intentAction(intent);
         final Object binder;
         final boolean startHost;
         synchronized (sServiceLock) {
@@ -869,8 +929,16 @@ final class DroidletLauncherServices {
             public void run() {
                 Object binder = null;
                 try {
-                    binder = nativeStartServiceHost(sApkPath, sDataDir,
-                            record.packageName + "/" + record.className);
+                    String hostApk = sApkPath;
+                    String hostData = sDataDir;
+                    DroidletPackageRegistry.Entry hostEntry =
+                            DroidletPackageRegistry.find(record.packageName);
+                    if (hostEntry != null) {
+                        hostApk = hostEntry.apkPath;
+                        hostData = hostEntry.dataDir;
+                    }
+                    binder = nativeStartServiceHost(hostApk, hostData,
+                            record.packageName + "/" + record.className, record.action);
                 } catch (Throwable t) {
                     log("service: host start failed for " + record.className + ": " + t);
                     t.printStackTrace(System.err);

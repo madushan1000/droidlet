@@ -234,6 +234,12 @@ for sample in \
   legacy "development/samples/devbytes/$sample" "$(basename "$sample")"
 done
 
+echo "== testapp: GmsProbeApp"
+python3 "$DROIDLET_ROOT/tools/build_legacy_apk.py" \
+  --sample "$DROIDLET_ROOT/testapps/gms-probe" --output "$OUT" \
+  --name GmsProbeApp \
+  || echo "warning: failed to build GmsProbeApp" >&2
+
 # --- AndroidX platform fixtures --------------------------------------------
 # droidlet-owned Gradle fixture exercising AppCompatActivity, AndroidX
 # Startup, WorkManager, FileProvider and the platform service shims.  It lives

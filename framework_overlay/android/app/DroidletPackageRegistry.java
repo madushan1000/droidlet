@@ -47,6 +47,10 @@ final class DroidletPackageRegistry {
     // Insertion order: primary first, then extras in install order.
     private static final LinkedHashMap<String, Entry> sEntries = new LinkedHashMap<>();
 
+    private static final java.util.HashMap<String, Object> sSpoofSignatures =
+            new java.util.HashMap<>();
+    private static boolean sSpoofParsed;
+
     static Entry find(String packageName) {
         if (packageName == null) {
             return null;
@@ -90,6 +94,7 @@ final class DroidletPackageRegistry {
         ArrayList<String> paths = new ArrayList<>();
         addList(paths, System.getenv("DROIDLET_EXTRA_APKS"));
         addList(paths, System.getenv("DROIDLET_WEBVIEW_APK"));
+        addList(paths, System.getenv("DROIDLET_MICROG_APK"));
         for (String path : paths) {
             try {
                 installAuxiliaryApk(path);
@@ -229,6 +234,7 @@ final class DroidletPackageRegistry {
                 Object info = generate.invoke(null, parsedPackage, new int[0], generateFlags,
                         0L, 0L, java.util.Collections.emptySet(), state, 0);
                 if (info != null) {
+                    applySignatureSpoof(info, packageName);
                     return info;
                 }
             } catch (Throwable t) {
@@ -249,7 +255,70 @@ final class DroidletPackageRegistry {
             setField(info, "versionCode", 1);
             setField(info, "versionCodeMajor", 0);
         }
+        applySignatureSpoof(info, packageName);
         return info;
+    }
+
+    /**
+     * Optional signature compatibility map:
+     * DROIDLET_SIGNATURE_SPOOF="com.google.android.gms=/path/to/cert.der[:...]".
+     * The certificate replaces PackageInfo.signatures for the named package.
+     */
+    private static void applySignatureSpoof(Object info, String packageName) {
+        Object signature = spoofSignature(packageName);
+        if (signature == null) {
+            return;
+        }
+        try {
+            Class<?> signatureClass = Class.forName("android.content.pm.Signature");
+            Object signatures = java.lang.reflect.Array.newInstance(signatureClass, 1);
+            java.lang.reflect.Array.set(signatures, 0, signature);
+            setField(info, "signatures", signatures);
+            log("signature spoof applied for " + packageName);
+        } catch (Throwable t) {
+            log("unable to apply signature spoof for " + packageName + ": " + t);
+        }
+    }
+
+    private static Object spoofSignature(String packageName) {
+        ensureSpoofSignatures();
+        return sSpoofSignatures.get(packageName);
+    }
+
+    private static void ensureSpoofSignatures() {
+        if (sSpoofParsed) {
+            return;
+        }
+        sSpoofParsed = true;
+        String value = System.getenv("DROIDLET_SIGNATURE_SPOOF");
+        if (value == null || value.isEmpty()) {
+            return;
+        }
+        for (String item : value.split(":")) {
+            int eq = item.indexOf('=');
+            if (eq <= 0 || eq == item.length() - 1) {
+                continue;
+            }
+            String pkg = item.substring(0, eq);
+            String path = item.substring(eq + 1);
+            try {
+                byte[] data = java.nio.file.Files.readAllBytes(
+                        java.nio.file.Paths.get(path));
+                String text = new String(data, java.nio.charset.StandardCharsets.US_ASCII);
+                if (text.contains("BEGIN CERTIFICATE")) {
+                    String base64 = text.replaceAll("-----[^-]+-----", "")
+                            .replaceAll("\\s", "");
+                    data = java.util.Base64.getDecoder().decode(base64);
+                }
+                Class<?> signatureClass = Class.forName("android.content.pm.Signature");
+                Object signature = signatureClass.getConstructor(byte[].class)
+                        .newInstance((Object) data);
+                sSpoofSignatures.put(pkg, signature);
+                log("signature spoof loaded for " + pkg + " from " + path);
+            } catch (Throwable t) {
+                log("unable to load signature spoof for " + pkg + " from " + path + ": " + t);
+            }
+        }
     }
 
     /**

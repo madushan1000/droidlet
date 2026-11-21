@@ -4,3 +4,4 @@ agent-docs/
 # Downloaded AOSP WebView provider (see prebuilts/webview/README.md)
 prebuilts/webview/webview.apk
 prebuilts/webview/.work/
+prebuilts/microg/gmscore.apk

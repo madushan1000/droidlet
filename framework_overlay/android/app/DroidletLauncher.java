@@ -161,6 +161,7 @@ public final class DroidletLauncher {
     // Service-host mode (child side): run one manifest service in this
     // process and publish its onBind() binder over binder RPC.
     static String sServiceComponent;
+    static String sServiceAction;
     static boolean sServicePrewarm;
     static int sServiceRpcFd = -1;
     static int sServiceControlFd = -1;
@@ -242,6 +243,8 @@ public final class DroidletLauncher {
                 data = args[++i];
             } else if ("--service".equals(arg) && i + 1 < args.length) {
                 sServiceComponent = args[++i];
+            } else if ("--service-action".equals(arg) && i + 1 < args.length) {
+                sServiceAction = args[++i];
             } else if ("--service-prewarm".equals(arg)) {
                 sServicePrewarm = true;
             } else if ("--rpc-fd".equals(arg) && i + 1 < args.length) {
@@ -555,7 +558,7 @@ public final class DroidletLauncher {
 
 
     static native Object nativeStartServiceHost(String apk, String dataDir,
-            String component);
+            String component, String action);
 
     static native boolean nativePrewarmServiceHost(String apk, String dataDir);
 

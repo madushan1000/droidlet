@@ -161,6 +161,15 @@ final class DroidletLauncherActivityServices {
             if ("getForegroundServiceType".equals(name)) {
                 return 0;
             }
+            if ("getContentProvider".equals(name)
+                    || "getContentProviderExternal".equals(name)) {
+                String authority = "getContentProviderExternal".equals(name)
+                        ? (String) args[0] : (String) args[2];
+                return DroidletContentProviders.getContentProvider(authority);
+            }
+            if ("refContentProvider".equals(name)) {
+                return true;
+            }
             if ("peekService".equals(name)) {
                 return handlePeekService(args[0]);
             }

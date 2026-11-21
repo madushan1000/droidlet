@@ -59,7 +59,8 @@ static void usage(const char* argv0) {
             "       <apk> [args...]\n"
             "\n"
             "Internal service-host mode (used for android:process services):\n"
-            "       %s --service-host <apk> <package/class> --rpc-fd <fd> [--data <dir>]\n",
+            "       %s --service-host <apk> <package/class> --rpc-fd <fd>\n"
+            "          [--service-action <action>] [--data <dir>]\n",
             argv0, argv0);
 }
 
@@ -341,6 +342,7 @@ int main(int argc, char* const argv[]) {
     bool service_prewarm = false;
     std::string service_apk;
     std::string service_component;
+    std::string service_action;
     int service_rpc_fd = -1;
     int service_control_fd = -1;
 
@@ -381,6 +383,15 @@ int main(int argc, char* const argv[]) {
             service_apk = argv[++i];
             service_component = argv[++i];
             service_host = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--service-action") == 0) {
+            if (++i >= argc) {
+                fprintf(stderr, "Error: --service-action requires an action.\n");
+                android::usage(argv[0]);
+                return 2;
+            }
+            service_action = argv[i];
             continue;
         }
         if (strcmp(argv[i], "--service-prewarm") == 0) {
@@ -602,6 +613,10 @@ int main(int argc, char* const argv[]) {
             }
             launcher_args.emplace_back("--service");
             launcher_args.emplace_back(service_component);
+            if (!service_action.empty()) {
+                launcher_args.emplace_back("--service-action");
+                launcher_args.emplace_back(service_action);
+            }
             if (service_rpc_fd >= 0) {
                 launcher_args.emplace_back("--rpc-fd");
                 launcher_args.emplace_back(std::to_string(service_rpc_fd));
