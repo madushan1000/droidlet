@@ -43,6 +43,12 @@ std::mutex gMutex;
 std::map<int, std::unique_ptr<InputPublisher>> gPublishers;
 int gNextChannelId = 1;
 int gActiveChannelId = 0;
+int gActiveKeyChannelId = 0;
+int gOverlayChannelId = 0;
+int gOverlayLeft = 0;
+int gOverlayTop = 0;
+int gOverlayRight = 0;
+int gOverlayBottom = 0;
 bool gPointerDown = false;
 float gInputOffsetX = 0.0f;
 float gInputOffsetY = 0.0f;
@@ -65,6 +71,19 @@ InputPublisher* activePublisherLocked() {
     return entry != gPublishers.end() ? entry->second.get() : nullptr;
 }
 
+InputPublisher* activeKeyPublisherLocked() {
+    auto entry = gPublishers.find(gActiveKeyChannelId);
+    if (entry != gPublishers.end()) {
+        return entry->second.get();
+    }
+    return activePublisherLocked();
+}
+
+InputPublisher* overlayPublisherLocked() {
+    auto entry = gPublishers.find(gOverlayChannelId);
+    return entry != gPublishers.end() ? entry->second.get() : nullptr;
+}
+
 uint32_t nextSequence() {
     uint32_t value = gNextSequence++;
     if (value == 0) {
@@ -82,11 +101,23 @@ void sendMotionLocked(int action, float x, float y, int source, int actionButton
     }
     float offsetX = gInputOffsetX;
     float offsetY = gInputOffsetY;
-    float layerX = 0.0f;
-    float layerY = 0.0f;
-    if (gActiveInputLayer > 0 && hostLayerPosition(gActiveInputLayer, &layerX, &layerY)) {
-        offsetX = layerX + gInputInsetX;
-        offsetY = layerY + gInputInsetY;
+    // The navigation bar is a partial-screen overlay window.  Touches inside
+    // its rectangle go to that window; everything else stays with the app.
+    if (gOverlayChannelId != 0 && x >= gOverlayLeft && x < gOverlayRight
+            && y >= gOverlayTop && y < gOverlayBottom) {
+        InputPublisher* overlay = overlayPublisherLocked();
+        if (overlay != nullptr) {
+            publisher = overlay;
+            offsetX = gOverlayLeft;
+            offsetY = gOverlayTop;
+        }
+    } else {
+        float layerX = 0.0f;
+        float layerY = 0.0f;
+        if (gActiveInputLayer > 0 && hostLayerPosition(gActiveInputLayer, &layerX, &layerY)) {
+            offsetX = layerX + gInputInsetX;
+            offsetY = layerY + gInputInsetY;
+        }
     }
     const float rawX = x;
     const float rawY = y;
@@ -146,7 +177,7 @@ void sendMotionLocked(int action, float x, float y, int source, int actionButton
 
 void sendKeyLocked(int action, int keyCode, int scanCode, uint32_t metaState,
                    nsecs_t eventTime) {
-    InputPublisher* publisher = activePublisherLocked();
+    InputPublisher* publisher = activeKeyPublisherLocked();
     if (publisher == nullptr || keyCode == 0) {
         return;
     }
@@ -334,6 +365,30 @@ void setActiveInputChannel(int id) {
     }
 }
 
+void setActiveKeyChannel(int id) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (id == 0) {
+        gActiveKeyChannelId = 0;
+    } else if (gPublishers.find(id) != gPublishers.end()) {
+        gActiveKeyChannelId = id;
+    }
+}
+
+void setInputOverlay(int id, int left, int top, int right, int bottom) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (id == 0 || right <= left || bottom <= top
+            || gPublishers.find(id) == gPublishers.end()) {
+        gOverlayChannelId = 0;
+        gOverlayLeft = gOverlayTop = gOverlayRight = gOverlayBottom = 0;
+        return;
+    }
+    gOverlayChannelId = id;
+    gOverlayLeft = left;
+    gOverlayTop = top;
+    gOverlayRight = right;
+    gOverlayBottom = bottom;
+}
+
 void setInputWindowOffset(float x, float y) {
     std::lock_guard<std::mutex> lock(gMutex);
     gInputOffsetX = x;
@@ -419,7 +474,7 @@ void injectKey(int action, int keyCode, int scanCode, uint32_t metaState,
 
 void injectFocus(bool hasFocus) {
     std::lock_guard<std::mutex> lock(gMutex);
-    InputPublisher* publisher = activePublisherLocked();
+    InputPublisher* publisher = activeKeyPublisherLocked();
     if (publisher == nullptr) {
         return;
     }
@@ -432,7 +487,7 @@ void injectFocus(bool hasFocus) {
 
 void injectTouchMode(bool inTouchMode) {
     std::lock_guard<std::mutex> lock(gMutex);
-    InputPublisher* publisher = activePublisherLocked();
+    InputPublisher* publisher = activeKeyPublisherLocked();
     if (publisher == nullptr) {
         return;
     }

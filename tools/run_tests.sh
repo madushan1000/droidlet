@@ -253,6 +253,28 @@ else
   done
 fi
 
+# The floating back button is the only system back affordance.  Back on the
+# root activity must be consumed instead of finishing the process.
+echo "== app navigation back"
+if [ ! -f "$APK_DIR/HelloActivity.apk" ]; then
+  fail "missing $APK_DIR/HelloActivity.apk (run without --skip-build)"
+else
+  DROIDLET_INPUT_EVENTS="2000 key down 4;2050 key up 4" \
+  DROIDLET_APK="$APK_DIR/HelloActivity.apk" \
+    run_bounded app-nav-back --no-screenshot --exit-after-script
+  for expected in \
+      "nav bar: installed on com.example.android.helloactivity.HelloActivity" \
+      "back: root activity com.example.android.helloactivity.HelloActivity stays" \
+      "input script: finished"; do
+    if ! grep -qF "$expected" "$RUN_LOG"; then
+      fail "app navigation back: missing \"$expected\""
+    fi
+  done
+  if grep -q "task stack empty" "$RUN_LOG"; then
+    fail "app navigation back: root back finished the process"
+  fi
+fi
+
 # Same-app android:process service over binder RPC on a nameless Unix socket
 # pair.  The child host must exit with the parent; kill any survivor.
 echo "== app service process"

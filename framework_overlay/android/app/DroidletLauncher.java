@@ -1152,6 +1152,8 @@ public final class DroidletLauncher {
     static native Object nativeCreateClientInputChannel();
     static native int nativeLastInputChannelId();
     static native void nativeSetActiveInputChannel(int id);
+    static native void nativeSetActiveKeyChannel(int id);
+    static native void nativeSetInputOverlay(int id, int left, int top, int right, int bottom);
     static native void nativeSetInputWindowOffset(float x, float y);
     static native void nativeSetInputWindowInset(float x, float y);
     static native void nativeSetActiveInputLayer(int layerId);

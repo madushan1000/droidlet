@@ -24,6 +24,15 @@ import static android.app.DroidletLauncherActivities.*;
 final class DroidletLauncherWindows {
     private DroidletLauncherWindows() {}
 
+    // Input focus is separate from the top touchable window: the navigation
+    // bar popup receives pointer events, while key events stay on the activity.
+    private static final java.util.Map<Integer, Boolean> sWindowChannelFocusable =
+            new java.util.HashMap<>();
+
+    // Partial-screen navigation bar popup.  It is not in the normal input
+    // channel list; the injector routes touches inside its rectangle here.
+    private static int sNavBarChannelId = 0;
+
     static int windowChannelType(int channelId) {
         Integer type = sWindowChannelType.get(channelId);
         return type != null ? type : 0;
@@ -41,16 +50,31 @@ final class DroidletLauncherWindows {
     static void activateTopInputChannel() {
         int top = sWindowInputChannels.isEmpty()
                 ? 0 : sWindowInputChannels.get(sWindowInputChannels.size() - 1);
+        int key = 0;
+        for (int i = sWindowInputChannels.size() - 1; i >= 0; i--) {
+            int candidate = sWindowInputChannels.get(i);
+            if (Boolean.TRUE.equals(sWindowChannelFocusable.get(candidate))) {
+                key = candidate;
+                break;
+            }
+        }
+        if (key == 0) {
+            key = top;
+        }
         sActiveInputChannel = top;
         if (top > 0) {
             nativeSetActiveInputChannel(top);
+            nativeSetActiveKeyChannel(key);
             Integer layerId = sWindowChannelLayerId.get(top);
             nativeSetActiveInputLayer(layerId != null ? layerId : 0);
             applyInputWindowOffset(top);
             nativeSetInputFocus(true);
             log("input: activated top window channel " + top
-                    + " type=" + windowChannelType(top));
+                    + " type=" + windowChannelType(top)
+                    + " key=" + key);
         } else {
+            nativeSetActiveInputChannel(0);
+            nativeSetActiveKeyChannel(0);
             nativeSetInputFocus(false);
         }
     }
@@ -195,6 +219,8 @@ final class DroidletLauncherWindows {
                     }
                     boolean touchable = true;
                     boolean tooltip = false;
+                    boolean focusable = true;
+                    boolean navBar = false;
                     int type = 0;
                     int flags = 0;
                     try {
@@ -211,6 +237,8 @@ final class DroidletLauncherWindows {
                         // single 90x24 tooltip swallows every touch on the screen.
                         tooltip = (flags & notFocusable) != 0 && (flags & noLimits) != 0;
                         touchable = (flags & notTouchable) == 0 && !tooltip;
+                        focusable = (flags & notFocusable) == 0;
+                        navBar = type == DroidletNavigationBar.WINDOW_TYPE;
                     } catch (Throwable ignored) {
                     }
                     if (System.getenv("DROIDLET_LOG_WINDOW_ATTRS") != null) {
@@ -221,15 +249,22 @@ final class DroidletLauncherWindows {
                                 + " pkg=" + getFieldValue(attrs, "packageName"));
                     }
                     sWindowChannelType.put(channelId, type);
-                    if (touchable) {
+                    sWindowChannelFocusable.put(channelId, focusable);
+                    if (navBar) {
+                        sNavBarChannelId = channelId;
+                    } else if (touchable) {
                         sWindowInputChannels.add(channelId);
                         sortWindowInputChannels();
                         activateTopInputChannel();
                     }
                 }
                 // Focus is an input message and is buffered until
-                // ViewRootImpl installs its InputEventReceiver.
-                notifyWindowFocus();
+                // ViewRootImpl installs its InputEventReceiver.  A non-focusable
+                // popup (nav bar) must not steal focus from the activity.
+                if (sWindowChannelFocusable.get(channelId) == null
+                        || Boolean.TRUE.equals(sWindowChannelFocusable.get(channelId))) {
+                    notifyWindowFocus();
+                }
                 // WindowManagerGlobal.ADD_OKAY | WindowManagerGlobal.ADD_FLAG_APP_VISIBLE.
                 // ViewRootImpl::getHostVisibility() reports GONE unless the latter is set,
                 // which would skip SurfaceControl creation and all drawing.
@@ -285,6 +320,12 @@ final class DroidletLauncherWindows {
                         sWindowChannelInsets.put(relayoutChannel,
                                 new float[] {geometry[4], geometry[5]});
                     }
+                    if (relayoutChannel == sNavBarChannelId) {
+                        nativeSetInputOverlay(relayoutChannel,
+                                geometry[0], geometry[1],
+                                geometry[0] + geometry[2],
+                                geometry[1] + geometry[3]);
+                    }
                     if (relayoutChannel == sActiveInputChannel) {
                         Integer layerId = sWindowChannelLayerId.get(relayoutChannel);
                         nativeSetActiveInputLayer(layerId != null ? layerId : 0);
@@ -314,9 +355,15 @@ final class DroidletLauncherWindows {
                     sWindowChannelInsets.remove(removedChannel);
                     sWindowChannelType.remove(removedChannel);
                     sWindowChannelLayerId.remove(removedChannel);
-                    if (sActiveInputChannel == removedChannel) {
-                        activateTopInputChannel();
+                    sWindowChannelFocusable.remove(removedChannel);
+                    if (removedChannel == sNavBarChannelId) {
+                        sNavBarChannelId = 0;
+                        nativeSetInputOverlay(0, 0, 0, 0, 0);
                     }
+                    // Recompute both the touch and key channels: the removed
+                    // window may have been the focused dialog while the nav
+                    // bar popup remains the top touchable window.
+                    activateTopInputChannel();
                 }
                 if (sDimVisible && sDimLayer != null) {
                     applyDimTransaction(sDimLayer, false, 0.0f);

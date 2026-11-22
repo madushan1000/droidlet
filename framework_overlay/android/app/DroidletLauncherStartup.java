@@ -774,14 +774,25 @@ final class DroidletLauncherStartup {
     }
 
     static Object findActivityRecord(Object thread) throws Exception {
+        return findActivityRecord(thread, sActivityToken);
+    }
+
+    static Object findActivityRecord(Object thread, Object token) throws Exception {
         Field activitiesField = findField(thread.getClass(), "mActivities");
         activitiesField.setAccessible(true);
         Object activities = activitiesField.get(thread);
-        if (activities == null || sActivityToken == null) {
+        if (activities == null || token == null) {
             return null;
         }
         Method get = activities.getClass().getMethod("get", Object.class);
-        return get.invoke(activities, sActivityToken);
+        return get.invoke(activities, token);
+    }
+
+    static Object findActivityForToken(Object token) throws Exception {
+        Object thread = Class.forName("android.app.ActivityThread")
+                .getMethod("currentActivityThread").invoke(null);
+        Object record = findActivityRecord(thread, token);
+        return record == null ? null : getFieldValue(record, "activity");
     }
 
     static void postLifecycleCheck(final Object thread) throws Exception {

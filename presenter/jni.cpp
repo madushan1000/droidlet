@@ -109,6 +109,17 @@ Java_android_app_DroidletLauncher_nativeSetActiveInputChannel(JNIEnv*, jclass, j
 }
 
 JNIEXPORT void JNICALL
+Java_android_app_DroidletLauncher_nativeSetActiveKeyChannel(JNIEnv*, jclass, jint id) {
+    droidlet::setActiveKeyChannel(id);
+}
+
+JNIEXPORT void JNICALL
+Java_android_app_DroidletLauncher_nativeSetInputOverlay(
+        JNIEnv*, jclass, jint id, jint left, jint top, jint right, jint bottom) {
+    droidlet::setInputOverlay(id, left, top, right, bottom);
+}
+
+JNIEXPORT void JNICALL
 Java_android_app_DroidletLauncher_nativeSetInputWindowOffset(JNIEnv*, jclass, jfloat x,
                                                              jfloat y) {
     droidlet::setInputWindowOffset(x, y);

@@ -30,6 +30,8 @@ bool inputReady();
 int lastInputChannelId();
 int activeInputChannelId();
 void setActiveInputChannel(int id);
+void setActiveKeyChannel(int id);
+void setInputOverlay(int id, int left, int top, int right, int bottom);
 
 // Offset applied to injected pointer coordinates.  The app receives
 // window-local coordinates, while the test scripts use display pixels.

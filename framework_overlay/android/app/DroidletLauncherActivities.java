@@ -557,6 +557,22 @@ final class DroidletLauncherActivities {
         schedule.invoke(sAppThread, transaction);
     }
 
+    static void scheduleNavigationBar(final ActivityRecord record) {
+        postToActivityThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Object activity = findActivityForToken(record.token);
+                    if (activity instanceof Activity) {
+                        DroidletNavigationBar.install(record.token, (Activity) activity);
+                    }
+                } catch (Throwable t) {
+                    log("nav bar: unable to attach: " + t);
+                }
+            }
+        });
+    }
+
     static void schedulePause(ActivityRecord record, boolean finished) throws Exception {
         if (record == null || !record.launched) {
             return;
@@ -569,6 +585,7 @@ final class DroidletLauncherActivities {
                 .newInstance(record.token, finished, true /* userLeaving */,
                         false /* dontReport */, false /* autoEnteringPip */);
         scheduleTransactionItem(item);
+        DroidletNavigationBar.dismiss(record.token);
     }
 
     static void scheduleStop(ActivityRecord record) throws Exception {
@@ -607,6 +624,7 @@ final class DroidletLauncherActivities {
                 Class.forName("android.os.IBinder"), boolean.class)
                 .newInstance(record.token, finished);
         scheduleTransactionItem(item);
+        DroidletNavigationBar.dismiss(record.token);
         record.launched = false;
     }
 
@@ -681,6 +699,7 @@ final class DroidletLauncherActivities {
         Method schedule = sIApplicationThreadClass.getMethod(
                 "scheduleTransaction", sClientTransactionClass);
         schedule.invoke(sAppThread, transaction);
+        scheduleNavigationBar(record);
     }
 
     static Object makeResumeActivityItem(ActivityRecord record) throws Exception {

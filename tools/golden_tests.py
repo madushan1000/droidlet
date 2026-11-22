@@ -58,6 +58,7 @@ def run_fixture(case, screenshot):
     env.update(
         {
             "DROIDLET_PRESENT": "null",
+            "DROIDLET_NAV_BAR": "0",
             "DROIDLET_EXIT_AFTER_RESUME": "1",
             "DROIDLET_SCREENSHOT_DELAY_MS": str(case.get("delay", 1000)),
             "DROIDLET_LOG_TAGS": "droidlet:W *:S",

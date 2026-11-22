@@ -636,6 +636,19 @@ final class DroidletLauncherActivityServices {
             if ("onBackPressed".equals(name)) {
                 final Object token = args[0];
                 final Object callback = args[1];
+                ActivityRecord record = findRecordByToken(token);
+                int active = 0;
+                for (ActivityRecord candidate : sTaskStack) {
+                    if (!candidate.finished) {
+                        active++;
+                    }
+                }
+                // Back on the root screen must not finish the process: there
+                // is no launcher to return to, and the app should stay alive.
+                if (record != null && active <= 1) {
+                    log("back: root activity " + record.className + " stays");
+                    return null;
+                }
                 if (callback != null) {
                     try {
                         callback.getClass().getMethod("requestFinish").invoke(callback);
