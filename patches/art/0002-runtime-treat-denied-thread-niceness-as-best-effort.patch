@@ -1,0 +1,48 @@
+From a49e7e6d3737c935f25358c75d3ec74f1e56157c Mon Sep 17 00:00:00 2001
+From: OpenCode Bot <opencode@example.com>
+Date: Sat, 21 Nov 2026 22:45:22 +0000
+Subject: [PATCH] runtime: treat denied thread niceness as best effort
+
+droidlet runs as an ordinary host process without CAP_SYS_NICE.  Firebase
+and other worker threads call Process.setThreadPriority(
+THREAD_PRIORITY_BACKGROUND); when setpriority() is denied, ART returned
+errno and Process threw SecurityException, killing the app.  Niceness is
+only a scheduling hint, so log the failure and continue at the host
+default.
+---
+ runtime/thread.cc | 22 +++++++++-------------
+ 1 file changed, 9 insertions(+), 13 deletions(-)
+
+diff --git a/runtime/thread.cc b/runtime/thread.cc
+index 842974b..7385ae9 100644
+--- a/runtime/thread.cc
++++ b/runtime/thread.cc
+@@ -5106,19 +5106,15 @@ int Thread::SetNativeNiceness(int niceness) {
+   if (ret == 0) {
+     return 0;
+   }
+-  // The host process normally lacks CAP_SYS_NICE, so Android's negative
+-  // audio/display priorities cannot be applied.  Treat a denied negative
+-  // niceness as best-effort success so framework threads (HandlerThread,
+-  // ExoPlayer, media codecs) still start at the default niceness instead of
+-  // aborting with a SecurityException.
+-  if (niceness < 0 && (errno == EPERM || errno == EACCES)) {
+-    LOG(INFO) << "Cannot raise thread niceness to " << niceness
+-              << "; continuing at default priority";
+-    return 0;
+-  }
+-  LOG(WARNING) << "Cannot set niceness to " << niceness;
+-  // TODO: With PaletteMapPriority we may want to do more here.
+-  return errno;
++  // droidlet threads run in an ordinary host process.  The host may lack
++  // CAP_SYS_NICE for negative audio/display niceness, reject the synthetic
++  // tid, or otherwise disallow setpriority().  Niceness is only a scheduling
++  // hint, so continue at the host default rather than making
++  // Process.setThreadPriority() throw SecurityException and kill the app
++  // (Firebase and other worker threads request THREAD_PRIORITY_BACKGROUND).
++  LOG(INFO) << "Cannot set thread niceness to " << niceness << " ("
++            << strerror(errno) << "); continuing at default priority";
++  return 0;
+ }
+ 
+ int Thread::GetNativeNiceness() const {

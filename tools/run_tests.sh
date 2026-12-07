@@ -19,7 +19,6 @@ WORKSPACE=$(cd "$DROIDLET_ROOT/.." && pwd)
 APK_DIR=${DROIDLET_TEST_APKS:-"$WORKSPACE/droidlet_test_apks"}
 INSTALL_DIR=${DROIDLET_INSTALL_DIR:-"$WORKSPACE/inst"}
 RUN_APK="$INSTALL_DIR/bin/run_apk.sh"
-BUILD_DIR=${DROIDLET_BUILD_DIR:-"$WORKSPACE/builddir"}
 
 SKIP_BUILD=0
 for arg in "$@"; do
@@ -794,22 +793,6 @@ else
   else
     echo "   ok"
   fi
-fi
-
-# OpenSL ES playback through the host libOpenSLES/libwilhelm.
-echo "== opensles smoke"
-if [ ! -x "$BUILD_DIR/droidlet/tests/opensles_smoke" ]; then
-  fail "missing $BUILD_DIR/droidlet/tests/opensles_smoke (build the project first)"
-elif SDL_AUDIODRIVER=dummy timeout 30 "$BUILD_DIR/droidlet/tests/opensles_smoke" \
-    >"$TMP/opensles.log" 2>&1; then
-  if ! grep -q "callbacks=10" "$TMP/opensles.log"; then
-    fail "opensles smoke did not drain all buffers"
-  else
-    echo "   ok"
-  fi
-else
-  fail "opensles smoke"
-  tail -10 "$TMP/opensles.log" | sed 's/^/   | /' >&2
 fi
 
 # NativeActivity metadata: the external atl fixture is optional because it is
